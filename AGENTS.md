@@ -75,9 +75,11 @@ for pushes to `main` and pull requests:
   with per-run scratch isolation via
   [.github/scripts/ci-workspace.sh](.github/scripts/ci-workspace.sh) under
   `.hybrid-metal-ci/<run_id>-<attempt>-<platform>`. Gated on
-  `vars.ENABLE_STUDIO_CI == 'true'` and same-repository pushes/PRs (never fork
-  PRs or `pull_request_target`) so PRs stay green while no repo-level Studio
-  runner is registered on `signalnotnoise/hybrid-metal-swift`.
+  `vars.ENABLE_STUDIO_CI == 'true'`, the `mac-studio` GitHub Environment
+  (for required-reviewer / branch-policy approval), and same-repository
+  pushes/PRs excluding `dependabot[bot]` (never fork PRs or
+  `pull_request_target`) so PRs stay green while no repo-level Studio runner is
+  registered on `signalnotnoise/hybrid-metal-swift`.
 
 What `swift test` does **not** cover: live `CAMetalDrawable` presentation,
 display-loop cadence, and physical iOS or visionOS GPU execution. Changes that

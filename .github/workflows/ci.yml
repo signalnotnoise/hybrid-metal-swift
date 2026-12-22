@@ -83,13 +83,22 @@ jobs:
 
   # Optional self-hosted Mac Studio lane (Camino pattern). Enable by setting
   # repository variable ENABLE_STUDIO_CI=true after registering a runner labeled
-  # [self-hosted, macOS, mac-studio] on signalnotnoise/hybrid-metal-swift.
+  # [self-hosted, macOS, mac-studio] on signalnotnoise/hybrid-metal-swift and
+  # configuring required-reviewer / branch-policy protection on the `mac-studio`
+  # GitHub Environment.
   #
-  # Security: never pull_request_target, and never check out a fork on this
-  # runner. Only pushes to main and same-repository pull requests qualify.
+  # Security: never pull_request_target, never check out a fork, exclude
+  # dependabot[bot] PRs, and gate execution on the protected `mac-studio`
+  # environment so unapproved PR code cannot run on the persistent runner.
   self-hosted:
     name: self-hosted (${{ matrix.name }})
-    if: vars.ENABLE_STUDIO_CI == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    environment: mac-studio
+    if: >-
+      vars.ENABLE_STUDIO_CI == 'true' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]'))
     permissions:
       contents: read
     runs-on: [self-hosted, macOS, mac-studio]

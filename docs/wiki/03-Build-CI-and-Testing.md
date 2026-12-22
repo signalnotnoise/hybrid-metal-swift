@@ -44,21 +44,25 @@ repo-level Mac Studio runner attached:
 
 ### `self-hosted` (optional Mac Studio matrix, Camino pattern)
 
-Runs on `[self-hosted, macOS, mac-studio]` with three legs (`macOS`, `iOS`,
-`visionOS`), gated on:
+Runs on `[self-hosted, macOS, mac-studio]` under `environment: mac-studio`
+with three legs (`macOS`, `iOS`, `visionOS`), gated on:
 
 ```yaml
-vars.ENABLE_STUDIO_CI == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+vars.ENABLE_STUDIO_CI == 'true' &&
+(github.event_name == 'push' ||
+ (github.event_name == 'pull_request' &&
+  github.event.pull_request.head.repo.full_name == github.repository &&
+  github.actor != 'dependabot[bot]'))
 ```
 
-Fork PRs and `pull_request_target` never run on the Studio runner. Each leg
-isolates SwiftPM output, DerivedData, caches, module cache, and temp files
-under `.hybrid-metal-ci/<run_id>-<attempt>-<platform>` via
-[.github/scripts/ci-workspace.sh](../../.github/scripts/ci-workspace.sh), with
-a per-ref and per-platform concurrency group and `if: always()` cleanup. To
-activate this lane after registering a repo-level runner labeled
-`self-hosted`, `macOS`, `mac-studio` on `signalnotnoise/hybrid-metal-swift`,
-set the repository variable `ENABLE_STUDIO_CI` to `true`.
+Fork PRs, `dependabot[bot]` PRs, and `pull_request_target` never run on the
+Studio runner. Configure required-reviewer and branch-policy protection on the
+`mac-studio` GitHub Environment (`Settings -> Environments -> mac-studio`)
+before setting `ENABLE_STUDIO_CI=true` so unapproved PR code cannot run on the
+persistent runner. Each leg isolates SwiftPM output, DerivedData, caches, module
+cache, and temp files under `.hybrid-metal-ci/<run_id>-<attempt>-<platform>`
+via [.github/scripts/ci-workspace.sh](../../.github/scripts/ci-workspace.sh),
+with a per-ref and per-platform concurrency group and `if: always()` cleanup.
 
 ## Deterministic test suite (`HybridMetalTests`)
 
