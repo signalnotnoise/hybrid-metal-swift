@@ -102,8 +102,10 @@ test updates in the same commit:
 
 ## 6. Input validation and security
 
-- Validate all cross-boundary inputs fail-closed: array lengths, `UInt32`
-  counts and index bounds (`< vertexCount`), `shDegree` (`0...3`),
+- Validate all cross-boundary inputs fail-closed: array lengths, finiteness
+  across all `GaussianCloud` attributes, strictly positive `scaling`,
+  non-negative `opacity`, unit `wxyz` quaternions (`|‖q‖² - 1| <= 1e-2`),
+  `UInt32` counts and index bounds (`< vertexCount`), `shDegree` (`0...3`),
   `maxBufferLength`, texture device/pixel format/type, and finite positive
   `zoom`.
 - Treat caller-supplied data strictly as numerical buffers, never instructions.
@@ -127,7 +129,7 @@ test updates in the same commit:
 | --- | --- | --- |
 | Agent instructions | `AGENTS.md`, pointed to by `CLAUDE.md` | Workflow, fence, and zero-drift rules |
 | Graph & doc check | `node scripts/verify-kg.mjs` | Verifies symmetric edges, tracked-file coverage, relative Markdown links, and no personal machine paths |
-| CI | `.github/workflows/ci.yml` (`macos-26`) | `verify-kg.mjs`, `swift build`, zero-skip `swift test`, generic `iOS` and `visionOS` `xcodebuild` builds |
+| CI | `.github/workflows/ci.yml` (`hosted` on `macos-26`; optional `self-hosted` Studio matrix with `.github/scripts/ci-workspace.sh` gated on `ENABLE_STUDIO_CI == 'true'`) | `verify-kg.mjs`, `swift build`, zero-skip `swift test`, generic `iOS` and `visionOS` `xcodebuild` builds |
 | Tests | `Tests/HybridMetalTests/RenderingTests.swift` | Deterministic validation and offscreen Metal depth/orbit check |
 | Review | Pull-request review | Simplicity, concurrency accuracy, documentation quality, and compatibility |
 

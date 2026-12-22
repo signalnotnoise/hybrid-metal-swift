@@ -105,6 +105,7 @@
       ],
       "modules": [
         ".gitignore",
+        ".github/scripts/ci-workspace.sh",
         ".github/workflows/ci.yml",
         "AGENTS.md",
         "CLAUDE.md",

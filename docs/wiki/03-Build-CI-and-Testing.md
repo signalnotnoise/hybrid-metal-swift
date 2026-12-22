@@ -21,31 +21,56 @@ Note: `xcodebuild` compiles `Gaussian.metal` at build time and requires the
 `MetalToolchain` Xcode component. Command-line `swift test` copies
 `Gaussian.metal` into `Bundle.module` and compiles it at runtime.
 
-## CI of record
+## CI lanes
 
-`.github/workflows/ci.yml` runs on GitHub-hosted `macos-26` (public repository,
-no self-hosted Studio runners attached) for every push to `main` and every pull
-request:
+`.github/workflows/ci.yml` defines two lanes for pushes to `main` and pull
+requests (`permissions: contents: read`, `persist-credentials: false`):
 
-1. Checks out with `persist-credentials: false` and `contents: read`.
-2. Selects Xcode 26 (`/Applications/Xcode_26.6.app/Contents/Developer` when
+### `hosted` (default, `macos-26`)
+
+Active on every push and PR while `signalnotnoise/hybrid-metal-swift` has no
+repo-level Mac Studio runner attached:
+
+1. Selects Xcode 26 (`/Applications/Xcode_26.6.app/Contents/Developer` when
    present) and prints `xcode-select -p`, `xcodebuild -version`, and
    `swift --version`.
-3. Ensures the `MetalToolchain` component is installed (downloads it if missing).
-4. Runs `node scripts/verify-kg.mjs`.
-5. Runs `swift build`.
-6. Runs `swift test` and fails if output contains `Test Case .* skipped` or
+2. Ensures the `MetalToolchain` component is installed (downloads it if missing).
+3. Runs `node scripts/verify-kg.mjs`.
+4. Runs `swift build`.
+5. Runs `swift test` and fails if output contains `Test Case .* skipped` or
    `XCTSkip` (a skipped test is not a passing test).
-7. Runs `xcodebuild build` for scheme `HybridMetal` against
+6. Runs `xcodebuild build` for scheme `HybridMetal` against
    `generic/platform=iOS` and `generic/platform=visionOS`.
+
+### `self-hosted` (optional Mac Studio matrix, Camino pattern)
+
+Runs on `[self-hosted, macOS, mac-studio]` with three legs (`macOS`, `iOS`,
+`visionOS`), gated on:
+
+```yaml
+vars.ENABLE_STUDIO_CI == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+```
+
+Fork PRs and `pull_request_target` never run on the Studio runner. Each leg
+isolates SwiftPM output, DerivedData, caches, module cache, and temp files
+under `.hybrid-metal-ci/<run_id>-<attempt>-<platform>` via
+[.github/scripts/ci-workspace.sh](../../.github/scripts/ci-workspace.sh), with
+a per-ref and per-platform concurrency group and `if: always()` cleanup. To
+activate this lane after registering a repo-level runner labeled
+`self-hosted`, `macOS`, `mac-studio` on `signalnotnoise/hybrid-metal-swift`,
+set the repository variable `ENABLE_STUDIO_CI` to `true`.
 
 ## Deterministic test suite (`HybridMetalTests`)
 
-`Tests/HybridMetalTests/RenderingTests.swift` contains three deterministic
-tests (no network, no live ML models, no external fixtures):
+`Tests/HybridMetalTests/RenderingTests.swift` contains five deterministic tests
+(no network, no live ML models, no external fixtures):
 
 - `testRejectsIncompleteCloud`: asserts `GaussianCloud` rejects SH length
   mismatch for degree 1.
+- `testRejectsNonPositiveOrNonFiniteScale`: asserts `GaussianCloud` rejects
+  zero, negative, `NaN`, and `+Inf` scale values.
+- `testRejectsNonUnitOrNonFiniteQuaternion`: asserts `GaussianCloud` rejects
+  zero, unnormalized, `NaN`, and `+Inf` quaternions.
 - `testRejectsInvalidIndex`: asserts `TriangleData` rejects an out-of-bounds
   index (`3` with `3` vertices).
 - `testMixedDepthAndOrbit`: creates a red Gaussian splat at the origin and a

@@ -70,9 +70,10 @@ HybridMetal (library, Apple frameworks only, bundles Gaussian.metal)
   rotating around `+Z` (radians), reversed-Z depth (`greaterEqual`, near plane
   `0.001 * radius / depth`).
 - **Gaussian input:** `GaussianCloud` requires non-empty `count <= UInt32.max`,
-  `shDegree` in `0...3`, positive linear scales, `wxyz` unit quaternions,
-  linear opacity, and `3 * (shDegree + 1)²` RGB SH floats per splat.
-  `GaussianRenderer.prepare(_:)` additionally enforces
+  `shDegree` in `0...3`, matching array lengths, finite values across all
+  arrays, strictly positive `scaling`, non-negative `opacity`, unit `wxyz`
+  quaternions (`|‖q‖² - 1| <= 1e-2`), and `3 * (shDegree + 1)²` RGB SH floats
+  per splat. `GaussianRenderer.prepare(_:)` additionally enforces
   `count * (shDegree + 1)² <= UInt32.max` and `MTLDevice.maxBufferLength`.
 - **Triangle input:** `TriangleData` requires packed little-endian `Float32`
   XYZ (`12` B/vertex), `UInt32` indices (`12` B/triangle, every index
@@ -97,12 +98,14 @@ HybridMetal (library, Apple frameworks only, bundles Gaussian.metal)
 ## 6. Verification and test boundaries
 
 - Covered by `swift test` and CI:
-  - Validation rejection for incomplete `GaussianCloud` SH length and
+  - Validation rejection for incomplete `GaussianCloud` SH length,
+    non-positive/non-finite `scaling`, non-unit/non-finite `quaternion`, and
     out-of-bounds `TriangleData` indices.
   - Offscreen Metal render from opposing yaw angles (`0` and `π`) verifying
     reversed-Z occlusion between a triangle mesh and a Gaussian splat.
-  - Zero skipped tests in CI (workflow fails on `XCTSkip` or skipped cases).
-- Covered by CI `xcodebuild` legs:
+  - Zero skipped tests in CI (both lanes fail on `XCTSkip` or skipped cases).
+- Covered by CI `xcodebuild` legs (hosted `macos-26`, plus optional
+  `self-hosted` Mac Studio matrix when `ENABLE_STUDIO_CI == 'true'`):
   - Compilation of `HybridMetal` and `Gaussian.metal` for
     `generic/platform=iOS` and `generic/platform=visionOS`.
 - **Not covered by `swift test` or generic builds:**
@@ -118,4 +121,4 @@ HybridMetal (library, Apple frameworks only, bundles Gaussian.metal)
 | D2 | 2026-12-22 | Public repository under `signalnotnoise` with MIT license. | Matches sibling personal 3D/Metal Swift packages (`shap-e-mlx-swift`, `triposr-mlx-swift`, `flito-mlx-swift`, `mlx-3d-runtime-swift`). |
 | D3 | 2026-12-22 | Platform floors `.macOS(.v15)`, `.iOS(.v18)`, `.visionOS(.v2)` declared once in `Package.swift`; `swift-tools-version: 6.2` with default Swift 6 language mode. | Supports Apple Silicon Metal and `Mesquette` targets while enabling `@concurrent` + `sending GaussianRenderer` without `@unchecked Sendable`. |
 | D4 | 2026-12-22 | Single library target `HybridMetal` (zero third-party deps) `<-` `HybridMetalTests`; no `Package.resolved`, no `.xcodeproj`, no app target. | Pure rendering library; host apps own drawables, UI, and asset I/O. |
-| D5 | 2026-12-22 | GitHub-hosted `macos-26` lane in `.github/workflows/ci.yml` as CI of record, running `node scripts/verify-kg.mjs`, `swift build`, zero-skip `swift test`, and generic `iOS`/`visionOS` `xcodebuild` builds. | Public repo with zero self-hosted Studio runners attached; `macos-26` provides Xcode 26 / Swift 6.3.3 (`>= 6.2`), `MetalToolchain`, and Apple Silicon Metal GPU execution. |
+| D5 | 2026-12-22 | Dual-lane CI in `.github/workflows/ci.yml`: default GitHub-hosted `macos-26` lane plus Camino-style `[self-hosted, macOS, mac-studio]` matrix isolated via `.github/scripts/ci-workspace.sh` under `.hybrid-metal-ci/` and gated on `vars.ENABLE_STUDIO_CI == 'true'` and same-repo events. | Public repo with zero repo-level Studio runners attached (the Studio runner is registered on `Outward-Labs-LLC`, not `signalnotnoise`). Keeps PRs green on `macos-26` immediately while staying ready to activate the Studio lane with one repo variable once a runner is attached. |

@@ -40,6 +40,16 @@ All arrays are tightly packed `Float` values indexed by splat `0..<count`:
 | `opacity` | `count` | Linear opacity (`1 <= count <= Int(UInt32.max)`) |
 | `rgbSH` | `count * 3 * (shDegree + 1)²` | Real SH RGB triples in 3DGS PLY basis order, degrees `0...3` |
 
+`GaussianCloud.init` validates both array lengths and numeric invariants
+before storing attributes:
+
+- All values in `xyz`, `scaling`, `quaternion`, `opacity`, and `rgbSH` must be
+  finite (no `NaN` or `±Inf`).
+- `scaling` values must be strictly positive (`> 0`).
+- `opacity` values must be non-negative (`>= 0`).
+- Each `wxyz` quaternion must be unit-length within `|‖q‖² - 1| <= 1e-2`
+  (accommodating `Float16`/`BFloat16`-converted outputs).
+
 `GaussianRenderer.prepare(_:)` also verifies
 `UInt64(count) * UInt64((shDegree + 1)²) <= UInt64(UInt32.max)` and every input
 buffer fits within `MTLDevice.maxBufferLength`.

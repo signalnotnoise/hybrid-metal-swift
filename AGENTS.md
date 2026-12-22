@@ -63,12 +63,21 @@ xcodebuild -scheme HybridMetal -destination 'generic/platform=visionOS' -skipPac
 node scripts/verify-kg.mjs
 ```
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on GitHub-hosted
-`macos-26` (Xcode 26 / Apple Silicon Metal GPU) for pushes to `main` and pull
-requests. It ensures the Metal toolchain component is available, runs
-`node scripts/verify-kg.mjs`, `swift build`, `swift test` (failing on any
-skipped test), and builds scheme `HybridMetal` for `generic/platform=iOS` and
-`generic/platform=visionOS`.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) defines two lanes
+for pushes to `main` and pull requests:
+
+- **`hosted` (default, `macos-26`):** ensures the Metal toolchain component is
+  available, runs `node scripts/verify-kg.mjs`, `swift build`, `swift test`
+  (failing on any skipped test), and builds scheme `HybridMetal` for
+  `generic/platform=iOS` and `generic/platform=visionOS`.
+- **`self-hosted` (optional Mac Studio matrix, Camino pattern):** runs
+  `macOS`, `iOS`, and `visionOS` legs on `[self-hosted, macOS, mac-studio]`
+  with per-run scratch isolation via
+  [.github/scripts/ci-workspace.sh](.github/scripts/ci-workspace.sh) under
+  `.hybrid-metal-ci/<run_id>-<attempt>-<platform>`. Gated on
+  `vars.ENABLE_STUDIO_CI == 'true'` and same-repository pushes/PRs (never fork
+  PRs or `pull_request_target`) so PRs stay green while no repo-level Studio
+  runner is registered on `signalnotnoise/hybrid-metal-swift`.
 
 What `swift test` does **not** cover: live `CAMetalDrawable` presentation,
 display-loop cadence, and physical iOS or visionOS GPU execution. Changes that

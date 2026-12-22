@@ -23,6 +23,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const rootReal = fs.realpathSync(root);
+const rootPrefix = root + path.sep;
+const rootRealPrefix = rootReal + path.sep;
 const KG_PATH = "docs/knowledge-graph.json";
 const TEXT_EXTENSIONS = new Set([
   ".swift",
@@ -41,19 +44,33 @@ const PERSONAL_PATH_RE = new RegExp("/" + "Users/[^/\\s]+/");
 const errors = [];
 const err = (msg) => errors.push(msg);
 
-function existsFile(rel) {
-  const full = path.join(root, rel);
-  return fs.existsSync(full) && fs.statSync(full).isFile();
+function resolveRepoPath(rel, { allowDotSegments = false } = {}) {
+  if (typeof rel !== "string" || rel.length === 0) return null;
+  if (path.isAbsolute(rel) || rel.includes("\\")) return null;
+  if (!allowDotSegments && rel.split("/").some((seg) => !seg || seg === "." || seg === "..")) {
+    return null;
+  }
+  const normalized = path.posix.normalize(rel);
+  if (
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.startsWith("../") ||
+    normalized.startsWith("/")
+  ) {
+    return null;
+  }
+  const full = path.resolve(root, normalized);
+  if (!full.startsWith(rootPrefix)) return null;
+  if (fs.existsSync(full)) {
+    const real = fs.realpathSync(full);
+    if (!real.startsWith(rootRealPrefix)) return null;
+  }
+  return full;
 }
 
-function isRepoRelative(rel) {
-  return (
-    typeof rel === "string" &&
-    rel.length > 0 &&
-    !path.isAbsolute(rel) &&
-    !rel.startsWith("../") &&
-    !rel.includes("\\")
-  );
+function existsFile(rel) {
+  const full = resolveRepoPath(rel);
+  return full !== null && fs.existsSync(full) && fs.statSync(full).isFile();
 }
 
 // 1. Parse graph and validate node schema
@@ -133,11 +150,12 @@ const mappedModules = new Set();
 
 function checkNodePath(rel, where) {
   pathCount++;
-  if (!isRepoRelative(rel)) {
-    err(`${where}: path must be repo-relative, got ${JSON.stringify(rel)}.`);
+  const full = resolveRepoPath(rel, { allowDotSegments: false });
+  if (full === null) {
+    err(`${where}: path must be a canonical repo-relative path inside the repo, got ${JSON.stringify(rel)}.`);
     return false;
   }
-  if (!existsFile(rel)) {
+  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
     err(`${where}: missing file "${rel}".`);
     return false;
   }
@@ -197,11 +215,12 @@ for (const md of mdFiles) {
     } catch {
       decoded = target;
     }
-    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(md), decoded));
-    if (resolved.startsWith("../") || path.isAbsolute(resolved)) {
+    const candidate = path.posix.join(path.posix.dirname(md), decoded);
+    const full = resolveRepoPath(candidate, { allowDotSegments: true });
+    if (full === null) {
       err(`${md}: relative link escapes repo: "${target}".`);
-    } else if (!fs.existsSync(path.join(root, resolved))) {
-      err(`${md}: broken relative link "${target}" (-> ${resolved}).`);
+    } else if (!fs.existsSync(full)) {
+      err(`${md}: broken relative link "${target}" (-> ${path.posix.normalize(candidate)}).`);
     }
   }
 }

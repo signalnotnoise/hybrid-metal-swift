@@ -11,7 +11,7 @@ dependency index is [knowledge-graph.json](knowledge-graph.json) (human index:
 | Boundary | What it owns | Versioned by |
 | --- | --- | --- |
 | This GitHub repository | SwiftPM manifest, library source, Metal shader, unit tests, docs, graph checker, CI workflow | Git commit |
-| Local ignored directories | `.build/`, `.swiftpm/`, `DerivedData/`, `xcuserdata/`, `*.xcworkspace`, locally generated `*.xcodeproj`, `.DS_Store` | Nothing; regenerate |
+| Local ignored directories | `.build/`, `.swiftpm/`, `.hybrid-metal-ci/`, `DerivedData/`, `xcuserdata/`, `*.xcworkspace`, locally generated `*.xcodeproj`, `.DS_Store` | Nothing; regenerate |
 | Host applications | Display loop, `CAMetalDrawable` targets, asset parsing/export, ML inference, and user data | The host application |
 
 ## Tracked tree
@@ -19,8 +19,10 @@ dependency index is [knowledge-graph.json](knowledge-graph.json) (human index:
 ```text
 hybrid-metal-swift/
 ├── .github/
+│   ├── scripts/
+│   │   └── ci-workspace.sh                           Per-run scratch isolation and cleanup for the self-hosted Mac Studio lane
 │   └── workflows/
-│       └── ci.yml                                    GitHub-hosted macos-26 CI (verify-kg, swift build/test, iOS & visionOS builds)
+│       └── ci.yml                                    Hosted macos-26 CI + gated self-hosted Mac Studio matrix (macOS, iOS, visionOS)
 ├── .gitignore                                        Pure SwiftPM package ignore rules (ignores local *.xcodeproj)
 ├── AGENTS.md                                         Repository router, non-goals fence, and zero-drift rule
 ├── CLAUDE.md                                         One-line pointer to AGENTS.md
@@ -59,6 +61,10 @@ hybrid-metal-swift/
 - One-way dependency direction: `HybridMetal <- HybridMetalTests`.
 - `Package.resolved` is intentionally absent because the package has zero
   external dependencies.
+- Self-hosted CI (`.github/scripts/ci-workspace.sh`) keeps SwiftPM output,
+  Xcode DerivedData, package caches, and temp files in a gitignored
+  `.hybrid-metal-ci/<run_id>-<attempt>-<platform>` directory under the checkout
+  and deletes that directory (plus `.build` and `.swiftpm`) when the job ends.
 - `Sources/HybridMetal/Scene.swift` from `0.1.0` was split into
   `GaussianCloud.swift`, `TriangleGeometry.swift`, `TriangleData.swift`,
   `Surface.swift`, and `GaussianEnvironment.swift` to satisfy one primary type

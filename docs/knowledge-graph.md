@@ -42,5 +42,6 @@ flowchart TD
 | Backdrop presets (`earth`, `space`, `studio`, `void`) | [../Sources/HybridMetal/GaussianEnvironment.swift](../Sources/HybridMetal/GaussianEnvironment.swift) |
 | Renderer lifecycle, caches, scratch queue | [wiki/04-Memory-Concurrency-and-Caching.md](wiki/04-Memory-Concurrency-and-Caching.md) and [../Sources/HybridMetal/GaussianRenderer.swift](../Sources/HybridMetal/GaussianRenderer.swift) |
 | Build, CI, test coverage, unverified surfaces | [wiki/03-Build-CI-and-Testing.md](wiki/03-Build-CI-and-Testing.md) and [../Tests/HybridMetalTests/RenderingTests.swift](../Tests/HybridMetalTests/RenderingTests.swift) |
-| GitHub Actions workflow (`macos-26`) | [../.github/workflows/ci.yml](../.github/workflows/ci.yml) |
+| GitHub Actions workflow (`hosted` + gated `self-hosted` Studio matrix) | [../.github/workflows/ci.yml](../.github/workflows/ci.yml) |
+| Self-hosted Mac Studio scratch isolation and cleanup | [../.github/scripts/ci-workspace.sh](../.github/scripts/ci-workspace.sh) |
 | Knowledge-graph integrity checker | [../scripts/verify-kg.mjs](../scripts/verify-kg.mjs) |

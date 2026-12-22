@@ -38,8 +38,11 @@ public struct GaussianCloud: Sendable {
     ///     `count * 3 * (shDegree + 1) * (shDegree + 1)`.
     ///   - shDegree: Spherical harmonic degree, in `0...3`.
     /// - Throws: ``GaussianRenderer/Failure`` if `opacity` is empty or exceeds
-    ///   `UInt32.max`, if `shDegree` is outside `0...3`, or if any attribute
-    ///   array length disagrees with `count` and `shDegree`.
+    ///   `UInt32.max`, if `shDegree` is outside `0...3`, if any attribute
+    ///   array length disagrees with `count` and `shDegree`, or if any numeric
+    ///   invariant fails (all attributes must be finite, `scaling` must be
+    ///   strictly positive, `opacity` must be non-negative, and each `wxyz`
+    ///   quaternion must satisfy `|‖q‖² - 1| <= 1e-2`).
     public init(xyz: [Float], scaling: [Float], quaternion: [Float], opacity: [Float],
                 rgbSH: [Float], shDegree: Int) throws {
         let n = opacity.count
@@ -47,6 +50,22 @@ public struct GaussianCloud: Sendable {
               xyz.count == n * 3, scaling.count == n * 3, quaternion.count == n * 4,
               rgbSH.count == n * 3 * (shDegree + 1) * (shDegree + 1) else {
             throw GaussianRenderer.Failure("Invalid Gaussian attribute lengths or SH degree.")
+        }
+        let validValues =
+            xyz.withUnsafeBufferPointer { $0.allSatisfy(\.isFinite) } &&
+            scaling.withUnsafeBufferPointer { $0.allSatisfy { $0.isFinite && $0 > 0 } } &&
+            opacity.withUnsafeBufferPointer { $0.allSatisfy { $0.isFinite && $0 >= 0 } } &&
+            rgbSH.withUnsafeBufferPointer { $0.allSatisfy(\.isFinite) } &&
+            quaternion.withUnsafeBufferPointer { buf in
+                stride(from: 0, to: buf.count, by: 4).allSatisfy { base in
+                    let w = buf[base], x = buf[base + 1], y = buf[base + 2], z = buf[base + 3]
+                    guard w.isFinite, x.isFinite, y.isFinite, z.isFinite else { return false }
+                    let normSquared = w * w + x * x + y * y + z * z
+                    return normSquared.isFinite && abs(normSquared - 1) <= 1e-2
+                }
+            }
+        guard validValues else {
+            throw GaussianRenderer.Failure("Invalid Gaussian numeric values: requires finite attributes, positive scales, non-negative opacity, and unit wxyz quaternions.")
         }
         self.xyz = xyz
         self.scaling = scaling
