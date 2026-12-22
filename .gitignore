@@ -1,3 +1,8 @@
 .build/
 .swiftpm/
+.hybrid-metal-ci/
+DerivedData/
+xcuserdata/
+*.xcworkspace
+*.xcodeproj
 .DS_Store

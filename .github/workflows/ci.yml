@@ -1,0 +1,183 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Default CI lane: runs on GitHub-hosted macos-26 so public PRs and forks
+  # stay green while no repo-level Mac Studio runner is registered on
+  # signalnotnoise/hybrid-metal-swift.
+  hosted:
+    name: hosted (macOS, iOS, visionOS)
+    runs-on: macos-26
+    timeout-minutes: 45
+    concurrency:
+      group: ci-hosted-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode and show Swift toolchain
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          fi
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Ensure Metal toolchain
+        run: |
+          set -euo pipefail
+          if ! xcodebuild -showComponent MetalToolchain; then
+            echo "Metal toolchain is not installed. Downloading it."
+            xcodebuild -downloadComponent MetalToolchain
+            xcodebuild -showComponent MetalToolchain
+          fi
+
+      - name: Verify knowledge graph and docs
+        run: node scripts/verify-kg.mjs
+
+      - name: Build (macOS SwiftPM)
+        run: swift build
+
+      - name: Test (macOS SwiftPM, zero skips)
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/swift-test.log"
+          swift test 2>&1 | tee "${log}"
+          if grep -E "Test Case .* skipped|XCTSkip" "${log}"; then
+            echo "Skipped tests are not passing tests." >&2
+            exit 1
+          fi
+
+      - name: Build HybridMetal (generic iOS)
+        run: |
+          xcodebuild \
+            -scheme HybridMetal \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData-iOS" \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build HybridMetal (generic visionOS)
+        run: |
+          xcodebuild \
+            -scheme HybridMetal \
+            -destination 'generic/platform=visionOS' \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData-visionOS" \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+  # Optional self-hosted Mac Studio lane (Camino pattern). Enable by setting
+  # repository variable ENABLE_STUDIO_CI=true after registering a runner labeled
+  # [self-hosted, macOS, mac-studio] on signalnotnoise/hybrid-metal-swift and
+  # configuring required-reviewer / branch-policy protection on the `mac-studio`
+  # GitHub Environment.
+  #
+  # Security: never pull_request_target, never check out a fork, exclude
+  # dependabot[bot] PRs, and gate execution on the protected `mac-studio`
+  # environment so unapproved PR code cannot run on the persistent runner.
+  self-hosted:
+    name: self-hosted (${{ matrix.name }})
+    environment: mac-studio
+    if: >-
+      vars.ENABLE_STUDIO_CI == 'true' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]'))
+    permissions:
+      contents: read
+    runs-on: [self-hosted, macOS, mac-studio]
+    timeout-minutes: 45
+    concurrency:
+      group: ci-self-hosted-${{ github.ref }}-${{ matrix.name }}
+      cancel-in-progress: true
+    env:
+      HYBRID_METAL_RUN_SCOPE: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            kind: swift
+          - name: iOS
+            kind: xcode
+            destination: generic/platform=iOS
+          - name: visionOS
+            kind: xcode
+            destination: generic/platform=visionOS
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare per-run build directory
+        run: bash .github/scripts/ci-workspace.sh prepare
+      - name: Verify knowledge graph and docs
+        if: matrix.kind == 'swift'
+        run: node scripts/verify-kg.mjs
+      - name: Swift version
+        run: swift --version
+      - name: Build
+        if: matrix.kind == 'swift'
+        run: |
+          test -n "$HYBRID_METAL_SPM_SCRATCH"
+          export TMPDIR="$HYBRID_METAL_TMP"
+          export CLANG_MODULE_CACHE_PATH="$HYBRID_METAL_MODULE_CACHE"
+          swift build \
+            --scratch-path "$HYBRID_METAL_SPM_SCRATCH" \
+            --cache-path "$HYBRID_METAL_SPM_CACHE" \
+            --config-path "$HYBRID_METAL_SPM_CONFIG" \
+            --security-path "$HYBRID_METAL_SPM_SECURITY" \
+            --manifest-cache local
+      - name: Test (zero skips)
+        if: matrix.kind == 'swift'
+        run: |
+          set -euo pipefail
+          test -n "$HYBRID_METAL_SPM_SCRATCH"
+          export TMPDIR="$HYBRID_METAL_TMP"
+          export CLANG_MODULE_CACHE_PATH="$HYBRID_METAL_MODULE_CACHE"
+          log="${HYBRID_METAL_TMP}/swift-test.log"
+          swift test \
+            --scratch-path "$HYBRID_METAL_SPM_SCRATCH" \
+            --cache-path "$HYBRID_METAL_SPM_CACHE" \
+            --config-path "$HYBRID_METAL_SPM_CONFIG" \
+            --security-path "$HYBRID_METAL_SPM_SECURITY" \
+            --manifest-cache local 2>&1 | tee "${log}"
+          if grep -E "Test Case .* skipped|XCTSkip" "${log}"; then
+            echo "Skipped tests are not passing tests." >&2
+            exit 1
+          fi
+      - name: Build ${{ matrix.name }}
+        if: matrix.kind == 'xcode'
+        run: |
+          test -n "$HYBRID_METAL_DERIVED"
+          export TMPDIR="$HYBRID_METAL_TMP"
+          export CLANG_MODULE_CACHE_PATH="$HYBRID_METAL_MODULE_CACHE"
+          xcodebuild -version
+          xcodebuild \
+            -scheme HybridMetal \
+            -destination '${{ matrix.destination }}' \
+            -derivedDataPath "$HYBRID_METAL_DERIVED" \
+            -clonedSourcePackagesDirPath "$HYBRID_METAL_SOURCE_PACKAGES" \
+            -packageCachePath "$HYBRID_METAL_PACKAGE_CACHE" \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Clean up per-run files
+        if: always()
+        continue-on-error: true
+        run: bash .github/scripts/ci-workspace.sh cleanup || true

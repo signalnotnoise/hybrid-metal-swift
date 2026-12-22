@@ -9,6 +9,20 @@ final class RenderingTests: XCTestCase {
                                                opacity: [1], rgbSH: [0,0,0], shDegree: 1))
     }
 
+    func testRejectsNonPositiveOrNonFiniteScale() {
+        for badScale: Float in [0, -0.5, .nan, .infinity] {
+            XCTAssertThrowsError(try GaussianCloud(xyz: [0,0,0], scaling: [badScale,1,1], quaternion: [1,0,0,0],
+                                                   opacity: [1], rgbSH: [0,0,0], shDegree: 0))
+        }
+    }
+
+    func testRejectsNonUnitOrNonFiniteQuaternion() {
+        for badQuat: [Float] in [[0,0,0,0], [2,0,0,0], [.nan,0,0,0], [.infinity,0,0,0]] {
+            XCTAssertThrowsError(try GaussianCloud(xyz: [0,0,0], scaling: [1,1,1], quaternion: badQuat,
+                                                   opacity: [1], rgbSH: [0,0,0], shDegree: 0))
+        }
+    }
+
     func testRejectsInvalidIndex() {
         let indices: [UInt32] = [0,1,3]
         XCTAssertThrowsError(try TriangleData(positions: Data(count: 36),
