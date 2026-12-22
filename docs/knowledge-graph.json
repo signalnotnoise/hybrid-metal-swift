@@ -1,0 +1,127 @@
+{
+  "metadata": {
+    "repo": "signalnotnoise/hybrid-metal-swift",
+    "generated_at": "2026-12-22",
+    "swift_tools_version": "6.2",
+    "platforms": [
+      "macOS 15",
+      "iOS 18",
+      "visionOS 2"
+    ],
+    "notes": [
+      "Single library product HybridMetal with zero third-party dependencies (Apple frameworks Foundation, Metal, simd, Accelerate only) and bundled Gaussian.metal.",
+      "One-way dependency direction: HybridMetal <- HybridMetalTests.",
+      "Scene.swift from 0.1.0 was split into five single-primary-type files with zero public API changes.",
+      "Every tracked file belongs to at least one node's modules array; verify with: node scripts/verify-kg.mjs."
+    ]
+  },
+  "nodes": [
+    {
+      "id": "scene-models",
+      "title": "Scene data types: GaussianCloud, TriangleGeometry, TriangleData, Surface, and GaussianEnvironment",
+      "wiki": "docs/wiki/02-Coordinate-and-Data-Contracts.md",
+      "smokeTest": "swift test",
+      "dependsOn": [],
+      "usedBy": [
+        "renderer",
+        "tests"
+      ],
+      "entryPoints": [
+        "Sources/HybridMetal/GaussianCloud.swift",
+        "Sources/HybridMetal/TriangleGeometry.swift",
+        "Sources/HybridMetal/TriangleData.swift"
+      ],
+      "modules": [
+        "Sources/HybridMetal/GaussianCloud.swift",
+        "Sources/HybridMetal/TriangleGeometry.swift",
+        "Sources/HybridMetal/TriangleData.swift",
+        "Sources/HybridMetal/Surface.swift",
+        "Sources/HybridMetal/GaussianEnvironment.swift"
+      ]
+    },
+    {
+      "id": "shaders",
+      "title": "Metal shaders: Gaussian projection, prefix scan, ordering, triangle pass, splat rasterizer, and sky/ground/water compositor",
+      "wiki": "docs/wiki/01-Architecture-and-Pipeline.md",
+      "smokeTest": "swift test",
+      "dependsOn": [],
+      "usedBy": [
+        "renderer"
+      ],
+      "entryPoints": [
+        "Sources/HybridMetal/Gaussian.metal"
+      ],
+      "modules": [
+        "Sources/HybridMetal/Gaussian.metal"
+      ]
+    },
+    {
+      "id": "renderer",
+      "title": "GaussianRenderer: @concurrent initialization, @MainActor buffer/layer caches, and single-queue frame encoding",
+      "wiki": "docs/wiki/04-Memory-Concurrency-and-Caching.md",
+      "smokeTest": "swift test",
+      "dependsOn": [
+        "scene-models",
+        "shaders"
+      ],
+      "usedBy": [
+        "tests"
+      ],
+      "entryPoints": [
+        "Sources/HybridMetal/GaussianRenderer.swift"
+      ],
+      "modules": [
+        "Sources/HybridMetal/GaussianRenderer.swift"
+      ]
+    },
+    {
+      "id": "tests",
+      "title": "HybridMetalTests: deterministic input validation and offscreen Metal mixed depth/orbit test",
+      "wiki": "docs/wiki/03-Build-CI-and-Testing.md",
+      "smokeTest": "swift test",
+      "dependsOn": [
+        "scene-models",
+        "renderer"
+      ],
+      "usedBy": [],
+      "entryPoints": [
+        "Tests/HybridMetalTests/RenderingTests.swift"
+      ],
+      "modules": [
+        "Tests/HybridMetalTests/RenderingTests.swift"
+      ]
+    },
+    {
+      "id": "docs-and-ci",
+      "title": "Package manifest, root documentation set, knowledge graph verifier, and GitHub Actions CI",
+      "wiki": "docs/wiki/03-Build-CI-and-Testing.md",
+      "smokeTest": "node scripts/verify-kg.mjs",
+      "dependsOn": [],
+      "usedBy": [],
+      "entryPoints": [
+        "AGENTS.md",
+        "docs/PLAN.md",
+        "Package.swift"
+      ],
+      "modules": [
+        ".gitignore",
+        ".github/workflows/ci.yml",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "LICENSE",
+        "Package.swift",
+        "README.md",
+        "docs/CODING-STANDARDS.md",
+        "docs/FILE-STRUCTURE.md",
+        "docs/PLAN.md",
+        "docs/knowledge-graph.json",
+        "docs/knowledge-graph.md",
+        "docs/wiki/01-Architecture-and-Pipeline.md",
+        "docs/wiki/02-Coordinate-and-Data-Contracts.md",
+        "docs/wiki/03-Build-CI-and-Testing.md",
+        "docs/wiki/04-Memory-Concurrency-and-Caching.md",
+        "scripts/verify-kg.mjs"
+      ]
+    }
+  ]
+}

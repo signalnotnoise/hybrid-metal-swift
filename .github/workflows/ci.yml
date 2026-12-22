@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, test, and verify docs (macOS, iOS, visionOS)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode and show Swift toolchain
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          fi
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Ensure Metal toolchain
+        run: |
+          set -euo pipefail
+          if ! xcodebuild -showComponent MetalToolchain; then
+            echo "Metal toolchain is not installed. Downloading it."
+            xcodebuild -downloadComponent MetalToolchain
+            xcodebuild -showComponent MetalToolchain
+          fi
+
+      - name: Verify knowledge graph and docs
+        run: node scripts/verify-kg.mjs
+
+      - name: Build (macOS SwiftPM)
+        run: swift build
+
+      - name: Test (macOS SwiftPM, zero skips)
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/swift-test.log"
+          swift test 2>&1 | tee "${log}"
+          if grep -E "Test Case .* skipped|XCTSkip" "${log}"; then
+            echo "Skipped tests are not passing tests." >&2
+            exit 1
+          fi
+
+      - name: Build HybridMetal (generic iOS)
+        run: |
+          xcodebuild \
+            -scheme HybridMetal \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData-iOS" \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build HybridMetal (generic visionOS)
+        run: |
+          xcodebuild \
+            -scheme HybridMetal \
+            -destination 'generic/platform=visionOS' \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData-visionOS" \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            build

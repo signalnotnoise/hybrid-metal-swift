@@ -1,0 +1,46 @@
+# Knowledge graph — HybridMetal
+
+Human index for [knowledge-graph.json](knowledge-graph.json). Standards:
+[CODING-STANDARDS.md](CODING-STANDARDS.md). Router:
+[../AGENTS.md](../AGENTS.md). Plan and decisions: [PLAN.md](PLAN.md).
+Platforms: macOS 15, iOS 18, visionOS 2 (declared once in
+[../Package.swift](../Package.swift)). Swift tools 6.2, Swift 6 language mode.
+
+Update rule: any commit that adds, moves, renames, or changes a file or public
+API updates this graph, [FILE-STRUCTURE.md](FILE-STRUCTURE.md), and the
+affected wiki pages **in the same commit**. Run `node scripts/verify-kg.mjs`
+before committing; it must exit `0`.
+
+## Shape
+
+```mermaid
+flowchart TD
+  scene["scene-models (GaussianCloud, TriangleGeometry, TriangleData, Surface, GaussianEnvironment)"]
+  shaders["shaders (Gaussian.metal)"]
+  renderer["renderer (GaussianRenderer)"]
+  tests["tests (HybridMetalTests)"]
+  docs["docs-and-ci (Package.swift, docs, verify-kg.mjs, ci.yml)"]
+  renderer --> scene
+  renderer --> shaders
+  tests --> renderer
+  tests --> scene
+```
+
+## Where to find things
+
+| Task | Location |
+| --- | --- |
+| Scope, non-goals, contracts, decisions (D1–D5) | [PLAN.md](PLAN.md) |
+| Coding rules and exact Swift 6.2 concurrency posture | [CODING-STANDARDS.md](CODING-STANDARDS.md) |
+| Canonical tracked tree and storage boundaries | [FILE-STRUCTURE.md](FILE-STRUCTURE.md) |
+| Shader pipeline, sorting kernels, skybox compositor | [wiki/01-Architecture-and-Pipeline.md](wiki/01-Architecture-and-Pipeline.md) and [../Sources/HybridMetal/Gaussian.metal](../Sources/HybridMetal/Gaussian.metal) |
+| Camera conventions, packed layouts, `SurfaceID` ABI | [wiki/02-Coordinate-and-Data-Contracts.md](wiki/02-Coordinate-and-Data-Contracts.md) |
+| Gaussian attribute validation | [../Sources/HybridMetal/GaussianCloud.swift](../Sources/HybridMetal/GaussianCloud.swift) |
+| Lazy triangle geometry protocol | [../Sources/HybridMetal/TriangleGeometry.swift](../Sources/HybridMetal/TriangleGeometry.swift) |
+| Packed triangle buffer container | [../Sources/HybridMetal/TriangleData.swift](../Sources/HybridMetal/TriangleData.swift) |
+| Surface enum (`SurfaceID` ABI) | [../Sources/HybridMetal/Surface.swift](../Sources/HybridMetal/Surface.swift) |
+| Backdrop presets (`earth`, `space`, `studio`, `void`) | [../Sources/HybridMetal/GaussianEnvironment.swift](../Sources/HybridMetal/GaussianEnvironment.swift) |
+| Renderer lifecycle, caches, scratch queue | [wiki/04-Memory-Concurrency-and-Caching.md](wiki/04-Memory-Concurrency-and-Caching.md) and [../Sources/HybridMetal/GaussianRenderer.swift](../Sources/HybridMetal/GaussianRenderer.swift) |
+| Build, CI, test coverage, unverified surfaces | [wiki/03-Build-CI-and-Testing.md](wiki/03-Build-CI-and-Testing.md) and [../Tests/HybridMetalTests/RenderingTests.swift](../Tests/HybridMetalTests/RenderingTests.swift) |
+| GitHub Actions workflow (`macos-26`) | [../.github/workflows/ci.yml](../.github/workflows/ci.yml) |
+| Knowledge-graph integrity checker | [../scripts/verify-kg.mjs](../scripts/verify-kg.mjs) |

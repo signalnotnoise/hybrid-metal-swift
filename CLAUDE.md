@@ -1,0 +1,1 @@
+Follow [AGENTS.md](AGENTS.md) in this directory for repository routing, mandatory coding standards ([docs/CODING-STANDARDS.md](docs/CODING-STANDARDS.md)), build and test verification, and the zero-drift documentation rule.

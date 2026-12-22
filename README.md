@@ -2,7 +2,7 @@
 
 Render opaque triangle meshes and translucent 3D Gaussian splats together in a Metal texture. The library provides a shared Z-up orbit camera, depth testing, spherical harmonics through degree 3, Earth and space skies, studio and void backgrounds, projected ground shadows and animated water reflections.
 
-Swift 6.2 or newer. Targets macOS 15, iOS 18 and visionOS 2 or later. Uses Apple frameworks with no external package dependencies. The shader ships in the library resource bundle.
+Swift tools 6.2 (Swift 6 language mode). Targets macOS 15, iOS 18 and visionOS 2 or later, declared once in [Package.swift](Package.swift). Uses Apple frameworks only (`Foundation`, `Metal`, `simd`, `Accelerate`) with no third-party package dependencies. The shader ships in the library resource bundle.
 
 ## Getting started
 
@@ -12,7 +12,7 @@ In Xcode, add `https://github.com/signalnotnoise/hybrid-metal-swift.git` as a pa
 .package(url: "https://github.com/signalnotnoise/hybrid-metal-swift.git", from: "0.1.0")
 ```
 
-Add `.product(name: "HybridMetal", package: "hybrid-metal-swift")` to your target dependencies. Use a BGRA8Unorm render target on the renderer's device.
+Add `.product(name: "HybridMetal", package: "hybrid-metal-swift")` to your target dependencies. Use a `BGRA8Unorm` 2D render target on the renderer's device.
 
 ```swift
 import HybridMetal
@@ -34,13 +34,39 @@ Create a renderer once with `try await GaussianRenderer.empty()` for meshes alon
 
 ## Input conventions
 
-- The camera starts on +X, looks at the combined bounds and orbits around +Z. Angles are radians. Clock hours and animation seconds are independent.
-- Pass packed Float32 positions, positive axis scales, unit quaternions in wxyz order, linear opacity and RGB spherical harmonic coefficients to `GaussianCloud`. Each point needs 3 × (degree + 1)² color values.
-- Use `TriangleData` with packed Float32 XYZ, UInt32 triangle indices and optional Float32 RGBA vertex colors. Avoid padded SIMD3 storage. Triangles are opaque. Supply local bounds and a world matrix to `GaussianRenderer.Mesh`. Instances can share one geometry object.
+- The camera starts on `+X`, looks at the combined bounds and orbits around `+Z`. Angles are radians. Clock hours and animation seconds are independent.
+- Pass packed Float32 positions, positive axis scales, unit quaternions in `wxyz` order, linear opacity and RGB spherical harmonic coefficients to `GaussianCloud`. Each point needs `3 × (degree + 1)²` color values.
+- Use `TriangleData` with packed Float32 XYZ, UInt32 triangle indices and optional Float32 RGBA vertex colors. Avoid padded `SIMD3` storage. Triangles are opaque. Supply local bounds and a world matrix to `GaussianRenderer.Mesh`. Instances can share one geometry object.
 - Implement `TriangleGeometry` to load packed buffers lazily. Use a new geometry identity when replacing data. No buffers are reuploaded for a transform-only change.
 - Set `skybox: true` to use `GaussianEnvironment`. Only Earth draws a ground or water plane. Splats use center depth against triangles, so very large splats can show approximate intersections.
 
-Run `swift test` on a Mac with Metal for a mixed depth and orbit render plus malformed input checks. See [RenderingTests](Tests/HybridMetalTests/RenderingTests.swift) for a complete offscreen example.
+## Build and test
+
+```bash
+swift build
+swift test
+```
+
+Generic cross-platform builds matching CI (requires the Metal toolchain component when building with `xcodebuild`):
+
+```bash
+xcodebuild -scheme HybridMetal -destination 'generic/platform=iOS' -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
+xcodebuild -scheme HybridMetal -destination 'generic/platform=visionOS' -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
+```
+
+Verify the documentation knowledge graph and Markdown links:
+
+```bash
+node scripts/verify-kg.mjs
+```
+
+`swift test` runs deterministic input validation and a Metal offscreen mixed depth and orbit render check (see [RenderingTests](Tests/HybridMetalTests/RenderingTests.swift)). It does not cover live `CAMetalDrawable` display-loop presentation or physical iOS and visionOS GPU execution; those require a host app run on the target device.
+
+## Current status
+
+Tag `0.1.0` (M0) ships the core `HybridMetal` library with packed Gaussian and triangle input types, shader-bundled Metal rendering, deterministic unit tests, repository documentation, and GitHub Actions CI across macOS, iOS, and visionOS. It does not include file I/O, ML model inference, or a SwiftUI host shell.
+
+See [AGENTS.md](AGENTS.md) for repository routing and coding standards, and [docs/PLAN.md](docs/PLAN.md) for architecture scope, non-goals, milestones, and decisions.
 
 ## License
 

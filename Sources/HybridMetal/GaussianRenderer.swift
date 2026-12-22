@@ -3,13 +3,36 @@ import Metal
 import simd
 import Accelerate
 
-/// Immutable resources, with scratch buffers serialized by one Metal queue.
+/// Metal renderer that composites opaque triangle meshes and translucent 3D
+/// Gaussian splats into a caller-supplied `BGRA8Unorm` 2D texture.
+///
+/// Pipeline states, the Gaussian input buffers, and private scratch buffers
+/// (`bins`, `order`, `projected`, `arguments`) are allocated once at
+/// initialization. Mutable GPU buffer caches (`meshes`) and cached interactive
+/// skybox layers (`layers`) are isolated to `@MainActor`.
+///
+/// `GaussianRenderer` is intentionally **not** `Sendable`: initialize it off
+/// the main actor via ``prepare(_:)`` or ``empty()``, which return
+/// `sending GaussianRenderer`, then drive frame encoding on `@MainActor`. All
+/// work is encoded on a single internal `MTLCommandQueue`, so the caller must
+/// commit returned `MTLCommandBuffer`s in order to serialize scratch-buffer
+/// reuse across frames.
 nonisolated public final class GaussianRenderer {
+    /// Error thrown for invalid inputs, missing Metal support, buffer limits,
+    /// or command-encoding failures.
     public struct Failure: LocalizedError {
+        /// Human-readable description of the failure.
         public let errorDescription: String?
+
+        /// Creates a failure with the given diagnostic message.
+        ///
+        /// - Parameter message: Description exposed via `errorDescription`.
         public init(_ message: String) { errorDescription = message }
     }
 
+    /// Metal device backing all pipelines, buffers, and command encoding.
+    /// Render target textures passed to ``frame(texture:yaw:pitch:zoom:skybox:waterLevel:surface:lightStrength:settings:time:hour:interactive:scene:background:)``
+    /// must belong to this device.
     public let device: MTLDevice
     private let queue: MTLCommandQueue
     private let inputs: [MTLBuffer]
@@ -19,13 +42,38 @@ nonisolated public final class GaussianRenderer {
     private let readDepth, writeDepth: MTLDepthStencilState
     private let count: Int
     private let coefficients: Float
+    /// Minimum and maximum XYZ bounds of the Gaussian cloud computed at
+    /// initialization via Accelerate. For an empty renderer created with
+    /// ``empty()``, both bounds are `(0, 0, 0)` and are ignored once any
+    /// ``Mesh`` is supplied to ``bounds(_:)``.
     public let minimum, maximum: SIMD3<Float>
 
+    /// Builds pipelines and uploads a ``GaussianCloud`` onto the default Metal
+    /// device off the caller's actor.
+    ///
+    /// - Parameter data: Validated Gaussian attributes to upload.
+    /// - Returns: A newly initialized renderer whose ownership transfers cleanly
+    ///   to the caller (`sending GaussianRenderer`).
+    /// - Throws: `CancellationError` if the task is cancelled before completion,
+    ///   or ``Failure`` if no Metal device is available, the shader resource
+    ///   cannot be loaded, `count * (shDegree + 1)²` exceeds `UInt32.max`, or
+    ///   required buffers exceed `MTLDevice.maxBufferLength`.
     @concurrent public static func prepare(_ data: GaussianCloud) async throws -> sending GaussianRenderer {
         try Task.checkCancellation()
         return try GaussianRenderer(data)
     }
 
+    /// Builds a renderer with no Gaussian splats for triangle-only scenes off
+    /// the caller's actor.
+    ///
+    /// Internally allocates a single zero-opacity placeholder splat to keep
+    /// GPU buffers non-empty; ``frame(texture:yaw:pitch:zoom:skybox:waterLevel:surface:lightStrength:settings:time:hour:interactive:scene:background:)``
+    /// skips the splat compute and draw passes when no splats are present.
+    ///
+    /// - Returns: A newly initialized renderer whose ownership transfers cleanly
+    ///   to the caller (`sending GaussianRenderer`).
+    /// - Throws: ``Failure`` if no Metal device is available, pipelines fail to
+    ///   compile, or placeholder buffers cannot be allocated.
     @concurrent public static func empty() async throws -> sending GaussianRenderer {
         try GaussianRenderer(nil)
     }
@@ -118,15 +166,45 @@ nonisolated public final class GaussianRenderer {
         arguments = try scratch(MemoryLayout<MTLDrawPrimitivesIndirectArguments>.stride)
     }
 
-    /// Local bounds are transformed with the same matrix used by the vertex shader.
+    /// Opaque triangle mesh instance referencing a shared ``TriangleGeometry``.
+    ///
+    /// Local bounding corners are transformed through `model` at initialization
+    /// using the same matrix multiplication performed by `studioVertex` in
+    /// `Gaussian.metal`, producing world-space ``low`` and ``high`` bounds for
+    /// camera framing.
     public struct Mesh {
+        /// Caller-assigned instance identifier.
         public let id: UUID
+
+        /// Geometry provider cached in the renderer by `ObjectIdentifier`.
         public let geometry: any TriangleGeometry
+
+        /// Model-to-world transform matrix applied in the vertex shader and to
+        /// the bounding box corners.
         public let model: simd_float4x4
+
+        /// Reference anchor point for the instance (defaults to `model`'s
+        /// translation column).
         public let anchor: SIMD3<Float>
+
+        /// Metadata scale factor preserved for caller use.
         public let scale: Float
+
+        /// World-space axis-aligned bounding box minimum and maximum computed
+        /// by transforming all eight corners of the local box by `model`.
         public let low, high: SIMD3<Float>
 
+        /// Creates a mesh instance and computes its transformed world bounds.
+        ///
+        /// - Parameters:
+        ///   - id: Instance identifier. Defaults to a new `UUID`.
+        ///   - geometry: Geometry provider whose buffers are cached by identity.
+        ///   - a: Local-space bounding box minimum corner.
+        ///   - b: Local-space bounding box maximum corner.
+        ///   - model: Model-to-world transform matrix. Defaults to identity.
+        ///   - anchor: Optional anchor point; defaults to the translation
+        ///     column of `model`.
+        ///   - scale: Optional caller metadata scale. Defaults to `1`.
         public init(id: UUID = UUID(), geometry: any TriangleGeometry,
                     minimum a: SIMD3<Float>, maximum b: SIMD3<Float>,
                     model: simd_float4x4 = matrix_identity_float4x4,
@@ -160,11 +238,19 @@ nonisolated public final class GaussianRenderer {
     }
     @MainActor private var meshes: [ObjectIdentifier: Buffers] = [:]
 
+    /// Releases all cached triangle GPU buffers and cached interactive skybox
+    /// foreground/reflection textures.
     @MainActor public func discardViewportCache() {
         meshes.removeAll()
         layers = nil
     }
 
+    /// Computes the combined world-space axis-aligned bounds of the Gaussian
+    /// cloud (when non-empty) and the provided mesh instances.
+    ///
+    /// - Parameter scene: Mesh instances to include in the bounds.
+    /// - Returns: A `(minimum, maximum)` pair in world space. For an empty
+    ///   renderer with an empty `scene`, returns `(minimum, maximum)` (`(0, 0, 0)`).
     @MainActor public func bounds(_ scene: [Mesh]) -> (SIMD3<Float>, SIMD3<Float>) {
         var low = count == 0 ? scene.first?.low ?? minimum : minimum
         var high = count == 0 ? scene.first?.high ?? maximum : maximum
@@ -197,6 +283,58 @@ nonisolated public final class GaussianRenderer {
     // publish textures into this cache or displace the interactive camera.
     @MainActor private var layers: (camera: [SIMD4<Float>], scene: [Mesh], city: MTLTexture, reflection: MTLTexture)?
 
+    /// Encodes a single rendered frame into `texture` and returns the
+    /// uncommitted command buffer.
+    ///
+    /// The orbit camera uses Z-up world coordinates, begins on `+X`, looks at
+    /// the center of ``bounds(_:)``, and orbits around `+Z`. Depth testing uses
+    /// reversed-Z (`greaterEqual`, near plane `0.001 * radius / depth`):
+    /// opaque triangles write depth first, then sorted translucent splats test
+    /// against that depth using each splat's center depth.
+    ///
+    /// When `skybox` is `true`, the foreground renders into an offscreen
+    /// transparent texture (with an optional half-resolution mirrored
+    /// reflection or shadow pass for ``GaussianEnvironment/World/earth``) and
+    /// composites through `duskSky`. When `interactive` is `true`, solar
+    /// shading on foreground layers quantizes to five-minute increments and
+    /// reuses cached layers while camera uniforms, geometry identities, and
+    /// model matrices match; leave `interactive` at `false` for independent
+    /// offscreen captures so they neither read nor overwrite the cache.
+    ///
+    /// Side effects: prunes cached mesh buffers whose geometry identity is no
+    /// longer in `scene`, lazily uploads newly seen ``TriangleGeometry``
+    /// payloads, and updates the interactive layer cache when `interactive` is
+    /// `true`. The caller owns scheduling and must commit returned command
+    /// buffers in order.
+    ///
+    /// - Parameters:
+    ///   - texture: Target 2D texture with pixel format `.bgra8Unorm` created
+    ///     on ``device``.
+    ///   - yaw: Azimuth orbit angle around `+Z` in radians. Defaults to `0`.
+    ///   - pitch: Elevation orbit angle in radians. Defaults to `0`.
+    ///   - zoom: Positive finite zoom multiplier. Defaults to `1`.
+    ///   - skybox: Whether to render the ``GaussianEnvironment`` backdrop and
+    ///     optional ground/water composite. Defaults to `false`.
+    ///   - waterLevel: Normalized waterline height relative to scene height
+    ///     when `surface` is `.water` on Earth. Defaults to `0.12`.
+    ///   - surface: Requested ground/water mode (honored only when `skybox` is
+    ///     `true` and `settings.world == .earth`). Defaults to `.ground`.
+    ///   - lightStrength: Earth solar lighting and shadow strength. Defaults to
+    ///     `0.75`.
+    ///   - settings: Environment preset configuration. Defaults to
+    ///     `GaussianEnvironment()`.
+    ///   - time: Continuous animation time in seconds for water ripples.
+    ///     Defaults to `0`.
+    ///   - hour: Simulated solar clock hour (`0...24`). Defaults to `18`.
+    ///   - interactive: Whether to enable five-minute shading quantization and
+    ///     foreground/reflection layer caching. Defaults to `false`.
+    ///   - scene: Opaque mesh instances to draw alongside the Gaussian cloud.
+    ///   - background: Clear color used when `skybox` is `false`.
+    /// - Returns: An uncommitted `MTLCommandBuffer` ready to present and commit
+    ///   in order.
+    /// - Throws: ``Failure`` if `texture` is not a 2D `.bgra8Unorm` texture on
+    ///   ``device``, if `zoom` is non-finite or non-positive, if mesh upload
+    ///   fails, or if Metal cannot allocate scratch textures or encoders.
     @MainActor public func frame(texture: MTLTexture, yaw: Float = 0, pitch: Float = 0, zoom: Float = 1,
                skybox: Bool = false, waterLevel: Float = 0.12,
                surface requestedSurface: Surface = .ground, lightStrength: Float = 0.75,
