@@ -18,7 +18,7 @@
   "nodes": [
     {
       "id": "scene-models",
-      "title": "Scene data types: GaussianCloud, TriangleGeometry, TriangleData, Surface, and GaussianEnvironment",
+      "title": "Scene data types: GaussianCloud, GaussianTransform, TriangleGeometry, TriangleData, Surface, and GaussianEnvironment",
       "wiki": "docs/wiki/02-Coordinate-and-Data-Contracts.md",
       "smokeTest": "swift test",
       "dependsOn": [],
@@ -28,11 +28,13 @@
       ],
       "entryPoints": [
         "Sources/HybridMetal/GaussianCloud.swift",
+        "Sources/HybridMetal/GaussianTransform.swift",
         "Sources/HybridMetal/TriangleGeometry.swift",
         "Sources/HybridMetal/TriangleData.swift"
       ],
       "modules": [
         "Sources/HybridMetal/GaussianCloud.swift",
+        "Sources/HybridMetal/GaussianTransform.swift",
         "Sources/HybridMetal/TriangleGeometry.swift",
         "Sources/HybridMetal/TriangleData.swift",
         "Sources/HybridMetal/Surface.swift",
@@ -41,7 +43,7 @@
     },
     {
       "id": "shaders",
-      "title": "Metal shaders: Gaussian projection, prefix scan, ordering, triangle pass, splat rasterizer, and sky/ground/water compositor",
+      "title": "Metal shaders: Gaussian projection, compact animated ground shadows, prefix scan, ordering, triangle pass, splat rasterizer, and sky/ground/water compositor",
       "wiki": "docs/wiki/01-Architecture-and-Pipeline.md",
       "smokeTest": "swift test",
       "dependsOn": [],
@@ -76,7 +78,7 @@
     },
     {
       "id": "tests",
-      "title": "HybridMetalTests: deterministic input validation and offscreen Metal mixed depth/orbit test",
+      "title": "HybridMetalTests: input validation, offscreen depth, orbit, animated shadow coverage and cache transitions",
       "wiki": "docs/wiki/03-Build-CI-and-Testing.md",
       "smokeTest": "swift test",
       "dependsOn": [

@@ -1,6 +1,6 @@
 import simd
 
-/// Backdrop and lighting configuration used when `skybox: true` is passed to ``GaussianRenderer/frame(texture:yaw:pitch:zoom:skybox:waterLevel:surface:lightStrength:settings:time:hour:interactive:scene:background:)``.
+/// Backdrop and lighting configuration used when `skybox: true` is passed to ``GaussianRenderer/frame(texture:yaw:pitch:zoom:skybox:waterLevel:surface:lightStrength:settings:time:hour:interactive:scene:background:transforms:framingBounds:animated:)``.
 ///
 /// Values are equatable and `Sendable`. Earth-specific solar progression and
 /// ground planes are controlled by the `hour`, `surface`, and `lightStrength`

@@ -31,7 +31,7 @@ nonisolated public final class GaussianRenderer {
     }
 
     /// Metal device backing all pipelines, buffers, and command encoding.
-    /// Render target textures passed to ``frame(texture:yaw:pitch:zoom:skybox:waterLevel:surface:lightStrength:settings:time:hour:interactive:scene:background:)``
+    /// Render target textures passed to ``frame(texture:yaw:pitch:zoom:skybox:waterLevel:surface:lightStrength:settings:time:hour:interactive:scene:background:transforms:framingBounds:animated:)``
     /// must belong to this device.
     public let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -67,7 +67,7 @@ nonisolated public final class GaussianRenderer {
     /// the caller's actor.
     ///
     /// Internally allocates a single zero-opacity placeholder splat to keep
-    /// GPU buffers non-empty; ``frame(texture:yaw:pitch:zoom:skybox:waterLevel:surface:lightStrength:settings:time:hour:interactive:scene:background:)``
+    /// GPU buffers non-empty; ``frame(texture:yaw:pitch:zoom:skybox:waterLevel:surface:lightStrength:settings:time:hour:interactive:scene:background:transforms:framingBounds:animated:)``
     /// skips the splat compute and draw passes when no splats are present.
     ///
     /// - Returns: A newly initialized renderer whose ownership transfers cleanly
@@ -236,6 +236,18 @@ nonisolated public final class GaussianRenderer {
         let colors: MTLBuffer?
         let count: Int
     }
+    // Mirrors `struct GaussianTransform` in Gaussian.metal (three float4s).
+    private struct TransformUniform {
+        var translationScale: SIMD4<Float>
+        var rotation: SIMD4<Float>
+        var lod: SIMD4<Float>
+    }
+    private struct ProjectionState {
+        var camera: [SIMD4<Float>] = []
+        var transforms: [GaussianTransform] = []
+        var snapshotRanges: [Range<Int>] = []
+        var hasSnapshot = false
+    }
     @MainActor private var meshes: [ObjectIdentifier: Buffers] = [:]
 
     /// Releases all cached triangle GPU buffers and cached interactive skybox
@@ -243,6 +255,8 @@ nonisolated public final class GaussianRenderer {
     @MainActor public func discardViewportCache() {
         meshes.removeAll()
         layers = nil
+        projectionStates = [ProjectionState(), ProjectionState()]
+        reflectionReuse = nil
     }
 
     /// Computes the combined world-space axis-aligned bounds of the Gaussian
@@ -281,7 +295,23 @@ nonisolated public final class GaussianRenderer {
 
     // The display commits in order on the main actor. Offscreen captures never
     // publish textures into this cache or displace the interactive camera.
-    @MainActor private var layers: (camera: [SIMD4<Float>], scene: [Mesh], city: MTLTexture, reflection: MTLTexture)?
+    @MainActor private var layers: (camera: [SIMD4<Float>], scene: [Mesh], transforms: [GaussianTransform], optimized: Bool, city: MTLTexture, reflection: MTLTexture)?
+    // Per-view (foreground / reflection) stationary-projection reuse state,
+    // allocated lazily and only used when `interactive && animated`.
+    @MainActor private var projectedSecondary: MTLBuffer?
+    @MainActor private var staticBinsBuffers: [MTLBuffer?] = [nil, nil]
+    @MainActor private var projectionStates: [ProjectionState] = [ProjectionState(), ProjectionState()]
+    // Water reflection texture reused for 2 of every 3 animated frames when
+    // camera, scene topology, and framing are unchanged (transform-only
+    // changes are allowed; the reflection lags them by at most 2 frames).
+    private struct ReflectionReuse {
+        var keyCamera: [SIMD4<Float>]
+        var scene: [Mesh]
+        var ranges: [Range<Int>]
+        var texture: MTLTexture
+        var age: Int
+    }
+    @MainActor private var reflectionReuse: ReflectionReuse?
 
     /// Encodes a single rendered frame into `texture` and returns the
     /// uncommitted command buffer.
@@ -330,6 +360,24 @@ nonisolated public final class GaussianRenderer {
     ///     foreground/reflection layer caching. Defaults to `false`.
     ///   - scene: Opaque mesh instances to draw alongside the Gaussian cloud.
     ///   - background: Clear color used when `skybox` is `false`.
+    ///   - transforms: Per-range similarity transforms applied to the Gaussian
+    ///     cloud on the GPU. When non-empty, the ranges must partition
+    ///     `0..<count` in order without gaps, overlaps, or empty ranges, each
+    ///     translation must be finite, each `wxyz` rotation must be unit
+    ///     length (`|‖q‖² - 1| <= 1e-2`), and each scale must be finite and
+    ///     strictly positive. Camera framing, scene bounds, and the water
+    ///     plane are computed from the untransformed cloud and do not change
+    ///     with `transforms`. Defaults to empty (static cloud).
+    ///   - framingBounds: Optional `(minimum, maximum)` world bounds used for
+    ///     camera framing and the water plane instead of the cloud and scene
+    ///     bounds. Must be finite with `minimum <= maximum` componentwise.
+    ///     Supply the world bounds of base placements (excluding animation)
+    ///     so framing stays fixed while transforms move. Defaults to `nil`.
+    ///   - animated: Enables animated-playback optimizations, but only when
+    ///     `interactive` is also `true`: stationary-range projection reuse,
+    ///     quarter-resolution reflection/shadow layers, and distance-based
+    ///     splat LOD. Captures and static frames keep full quality.
+    ///     Defaults to `false`.
     /// - Returns: An uncommitted `MTLCommandBuffer` ready to present and commit
     ///   in order.
     /// - Throws: ``Failure`` if `texture` is not a 2D `.bgra8Unorm` texture on
@@ -340,14 +388,44 @@ nonisolated public final class GaussianRenderer {
                surface requestedSurface: Surface = .ground, lightStrength: Float = 0.75,
                settings: GaussianEnvironment = .init(),
                time: Float = 0, hour: Float = 18, interactive: Bool = false,
-               scene: [Mesh] = [], background: MTLClearColor = MTLClearColorMake(0, 0, 0, 1)) throws -> MTLCommandBuffer {
+               scene: [Mesh] = [], background: MTLClearColor = MTLClearColorMake(0, 0, 0, 1),
+               transforms: [GaussianTransform] = [],
+               framingBounds: (SIMD3<Float>, SIMD3<Float>)? = nil,
+               animated: Bool = false) throws -> MTLCommandBuffer {
         guard texture.device === device, texture.pixelFormat == .bgra8Unorm,
               texture.textureType == .type2D, zoom.isFinite, zoom > 0 else {
             throw Failure("Expected a BGRA8Unorm 2D target on the renderer device and positive zoom.")
         }
+        if !transforms.isEmpty {
+            var expectedLowerBound = 0
+            for transform in transforms {
+                let rotation = transform.rotation
+                let normSquared = rotation.x * rotation.x + rotation.y * rotation.y
+                    + rotation.z * rotation.z + rotation.w * rotation.w
+                guard transform.range.lowerBound == expectedLowerBound, !transform.range.isEmpty,
+                      [transform.translation.x, transform.translation.y, transform.translation.z,
+                       rotation.x, rotation.y, rotation.z, rotation.w].allSatisfy(\.isFinite),
+                      normSquared.isFinite, abs(normSquared - 1) <= 1e-2,
+                      transform.scale.isFinite, transform.scale > 0 else {
+                    throw Failure("Transforms must partition 0..<count in order with finite translations, unit wxyz rotations, and positive scales.")
+                }
+                expectedLowerBound = transform.range.upperBound
+            }
+            guard expectedLowerBound == count else {
+                throw Failure("Transforms must partition 0..<count in order with finite translations, unit wxyz rotations, and positive scales.")
+            }
+        }
+        if let framingBounds {
+            let (low, high) = framingBounds
+            guard [low.x, low.y, low.z, high.x, high.y, high.z].allSatisfy(\.isFinite),
+                  low.x <= high.x, low.y <= high.y, low.z <= high.z else {
+                throw Failure("framingBounds must be finite with minimum <= maximum componentwise.")
+            }
+        }
         let failure = Failure("Could not encode the frame.")
         guard let cmd = queue.makeCommandBuffer() else { throw failure }
-        let (minimum, maximum) = bounds(scene)
+        let (minimum, maximum) = framingBounds ?? bounds(scene)
+        let optimized = interactive && animated
         let center = (minimum + maximum) * 0.5
         let radius = max(simd_length(maximum - minimum) * 0.5, 0.01)
         let keys = Set(scene.map { ObjectIdentifier($0.geometry) })
@@ -374,7 +452,7 @@ nonisolated public final class GaussianRenderer {
             SIMD4(strength > 0 ? sun : .zero, strength), SIMD4(Float(surface.rawValue), 0, 0, 0),
             space ? SIMD4(1, settings.sunIntensity, settings.ambientLight, 0) : .zero
         ]
-        func drawScene(into target: MTLTexture, clearColor: MTLClearColor) throws {
+        func drawScene(into target: MTLTexture, clearColor: MTLClearColor, slot: Int = 0, optimized: Bool = false) throws {
             func compute(_ pipeline: MTLComputePipelineState, _ buffers: [MTLBuffer], _ threads: Int) throws {
                 guard let encoder = cmd.makeComputeCommandEncoder() else { throw failure }
                 encoder.setComputePipelineState(pipeline)
@@ -390,13 +468,121 @@ nonisolated public final class GaussianRenderer {
                                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
                 encoder.endEncoding()
             }
+            let activeProjected: MTLBuffer
+            if optimized && slot == 1 {
+                if let projectedSecondary {
+                    activeProjected = projectedSecondary
+                } else {
+                    guard let buffer = device.makeBuffer(length: projected.length,
+                                                         options: .storageModePrivate) else { throw failure }
+                    projectedSecondary = buffer
+                    activeProjected = buffer
+                }
+            } else {
+                activeProjected = projected
+            }
             if count > 0 {
                 guard let clear = cmd.makeBlitCommandEncoder() else { throw failure }
                 clear.fill(buffer: bins, range: 0..<bins.length, value: 0)
                 clear.endEncoding()
-                try compute(project, inputs + [projected, bins], count)
+                // Project each range into the shared histogram.
+                let ranges = transforms.isEmpty
+                    ? [GaussianTransform(range: 0..<count)] : transforms
+                func dispatch(_ transform: GaussianTransform) throws {
+                    guard let encoder = cmd.makeComputeCommandEncoder() else { throw failure }
+                    encoder.setComputePipelineState(project)
+                    for (index, buffer) in (inputs + [activeProjected, bins]).enumerated() {
+                        encoder.setBuffer(buffer, offset: 0, index: index)
+                    }
+                    camera.withUnsafeBytes { raw in
+                        encoder.setBytes(raw.baseAddress!, length: raw.count, index: 7)
+                    }
+                    var uniform = TransformUniform(
+                        translationScale: SIMD4(transform.translation, transform.scale),
+                        rotation: transform.rotation,
+                        // Coverage-preserving LOD, per view:
+                        // - main view (slot 0): 0.80 px / opacity 0.75
+                        //   (compromise tuned on the real FLiTo scene: the
+                        //   conservative 0.65/0.5 was lossless but slower,
+                        //   the original 1 px hard cutoff holed surfaces).
+                        // - reflection/shadow view (slot 1), rendered at
+                        //   quarter resolution in animated mode: 0.85 px /
+                        //   opacity 0.8, where the loss is far less visible.
+                        lod: optimized ? (slot == 1 ? SIMD4(0.85, 0.8, 0, 0)
+                                                    : SIMD4(0.8, 0.75, 0, 0)) : .zero)
+                    withUnsafeBytes(of: &uniform) { raw in
+                        encoder.setBytes(raw.baseAddress!, length: raw.count, index: 8)
+                    }
+                    var baseOffset = UInt32(transform.range.lowerBound)
+                    withUnsafeBytes(of: &baseOffset) { raw in
+                        encoder.setBytes(raw.baseAddress!, length: raw.count, index: 9)
+                    }
+                    encoder.dispatchThreads(
+                        MTLSize(width: transform.range.count, height: 1, depth: 1),
+                        threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                    encoder.endEncoding()
+                }
+                func copyBins(from source: MTLBuffer, to destination: MTLBuffer) throws {
+                    guard let blit = cmd.makeBlitCommandEncoder() else { throw failure }
+                    blit.copy(from: source, sourceOffset: 0, to: destination,
+                              destinationOffset: 0, size: bins.length)
+                    blit.endEncoding()
+                }
+                if optimized {
+                    // Stationary-range reuse: ranges whose transform and the
+                    // camera are unchanged keep their projected data and bin
+                    // histogram from the previous frame of this view. Changed
+                    // ranges re-project, then one global scan/sort/draw runs
+                    // over all ranges, preserving global depth interleaving.
+                    var state = projectionStates[slot]
+                    // Both lists partition 0..<count in ascending range
+                    // order, so unchanged ranges merge in linear time.
+                    var unchanged: [GaussianTransform] = []
+                    var previousIndex = 0
+                    for candidate in ranges {
+                        while previousIndex < state.transforms.count
+                                && state.transforms[previousIndex].range.lowerBound < candidate.range.lowerBound {
+                            previousIndex += 1
+                        }
+                        if previousIndex < state.transforms.count,
+                           state.transforms[previousIndex] == candidate {
+                            unchanged.append(candidate)
+                        }
+                    }
+                    let unchangedRanges = Set(unchanged.map(\.range))
+                    let hit = state.hasSnapshot && state.camera == camera
+                        && state.snapshotRanges == unchanged.map(\.range) && !unchanged.isEmpty
+                    let staticBins: MTLBuffer
+                    if let cached = staticBinsBuffers[slot] {
+                        staticBins = cached
+                    } else {
+                        guard let buffer = device.makeBuffer(length: bins.length,
+                                                             options: .storageModePrivate) else { throw failure }
+                        staticBinsBuffers[slot] = buffer
+                        staticBins = buffer
+                    }
+                    if hit {
+                        try copyBins(from: staticBins, to: bins)
+                    } else {
+                        for transform in unchanged { try dispatch(transform) }
+                        if !unchanged.isEmpty { try copyBins(from: bins, to: staticBins) }
+                        state.snapshotRanges = unchanged.map(\.range)
+                        state.hasSnapshot = !unchanged.isEmpty
+                    }
+                    for transform in ranges where !unchangedRanges.contains(transform.range) {
+                        try dispatch(transform)
+                    }
+                    state.camera = camera
+                    state.transforms = ranges
+                    projectionStates[slot] = state
+                } else {
+                    // A non-optimized render overwrites the shared projected
+                    // buffer, so any stationary snapshot is invalidated.
+                    projectionStates[slot] = ProjectionState()
+                    for transform in ranges { try dispatch(transform) }
+                }
                 try compute(scan, [bins, arguments], 256)
-                try compute(sort, [projected, bins, order], count)
+                try compute(sort, [activeProjected, bins, order], count)
             }
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target
@@ -436,18 +622,20 @@ nonisolated public final class GaussianRenderer {
                 encoder.setDepthStencilState(readDepth)
             }
             guard count > 0 else { return }
+            encoder.setVertexBuffer(activeProjected, offset: 0, index: 0)
             encoder.setRenderPipelineState(draws.isEmpty ? render : depthSplats)
-            encoder.setVertexBuffer(projected, offset: 0, index: 0)
             encoder.setVertexBuffer(order, offset: 0, index: 1)
             encoder.drawPrimitives(type: .triangleStrip, indirectBuffer: arguments, indirectBufferOffset: 0)
         }
         guard skybox else {
             if interactive { layers = nil }
-            try drawScene(into: texture, clearColor: background)
+            reflectionReuse = nil
+            try drawScene(into: texture, clearColor: background, optimized: optimized)
             return cmd
         }
+        if !optimized { reflectionReuse = nil }
         let city, reflection: MTLTexture
-        if interactive, let layers, layers.camera == camera,
+        if interactive, let layers, layers.camera == camera, layers.transforms == transforms, layers.optimized == optimized,
            layers.scene.elementsEqual(scene, by: { $0.geometry === $1.geometry && $0.model == $1.model }) {
             (city, reflection) = (layers.city, layers.reflection)
         } else {
@@ -461,11 +649,25 @@ nonisolated public final class GaussianRenderer {
             }
             let transparent = MTLClearColorMake(0, 0, 0, 0)
             city = try layer(1)
-            try drawScene(into: city, clearColor: transparent)
+            try drawScene(into: city, clearColor: transparent, optimized: optimized)
             if surface == .sky || (surface != .water && strength == 0) {
                 reflection = city // Unused texture slot.
+            } else if optimized && surface == .water, var reuse = reflectionReuse,
+                      reuse.keyCamera == camera, reuse.age < 2,
+                      reuse.ranges == (transforms.isEmpty ? [0..<count] : transforms.map(\.range)),
+                      reuse.texture.width == max(1, texture.width / 4),
+                      reuse.texture.height == max(1, texture.height / 4),
+                      reuse.scene.elementsEqual(scene, by: { $0.geometry === $1.geometry && $0.model == $1.model }) {
+                // Reuse the prior water reflection for 2 of every 3 frames.
+                // Camera, lighting (encoded in the camera uniforms), scene
+                // topology, and framing must match; transform-only changes
+                // are allowed and the reflection lags them by at most
+                // 2 frames. The water composite below still runs every frame.
+                reuse.age += 1
+                reflectionReuse = reuse
+                reflection = reuse.texture
             } else {
-                reflection = try layer(2)
+                reflection = try layer(optimized ? 4 : 2)
                 let original = camera
                 if surface == .water {
                     // Evaluate view-dependent SH from the reflected eye.
@@ -476,9 +678,19 @@ nonisolated public final class GaussianRenderer {
                 } else {
                     camera[6].y = 1 // Reuse the half-resolution pass for ground shadows.
                 }
-                camera[4] = SIMD4(Float(reflection.width), Float(reflection.height), camera[4].z / 2, coefficients)
-                try drawScene(into: reflection, clearColor: transparent)
+                // Focal scale must match the actual reflection texture
+                // size (half at divisor 2, quarter at divisor 4), not a
+                // hardcoded half.
+                camera[4] = SIMD4(Float(reflection.width), Float(reflection.height),
+                                  camera[4].z * Float(reflection.width) / Float(texture.width), coefficients)
+                try drawScene(into: reflection, clearColor: transparent, slot: 1, optimized: optimized)
                 camera = original
+                if optimized && surface == .water {
+                    reflectionReuse = ReflectionReuse(
+                        keyCamera: original, scene: scene,
+                        ranges: transforms.isEmpty ? [0..<count] : transforms.map(\.range),
+                        texture: reflection, age: 0)
+                }
             }
         }
         let pass = MTLRenderPassDescriptor()
@@ -510,7 +722,7 @@ nonisolated public final class GaussianRenderer {
         }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
-        if interactive { layers = (camera, scene, city, reflection) }
+        if interactive { layers = (camera, scene, transforms, optimized, city, reflection) }
         return cmd
     }
 }

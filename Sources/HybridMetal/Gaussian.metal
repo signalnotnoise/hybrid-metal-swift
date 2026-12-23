@@ -27,6 +27,23 @@ struct Projected {
     float4 rgb;
 };
 
+// One splat range's similarity transform: world = scale * R(local) + translation.
+// rotation is a unit quaternion in wxyz order.
+struct GaussianTransform {
+    float4 translationScale; // xyz: translation, w: uniform scale
+    float4 rotation; // wxyz
+    float4 lod; // x: projected-axis threshold in pixels (0 disables), y: opacity floor
+};
+
+static float3 rotateByQuaternion(float3 v, float4 q) {
+    return v + 2 * cross(q.yzw, cross(q.yzw, v) + q.x * v);
+}
+
+static float4 composeQuaternion(float4 a, float4 b) {
+    return float4(a.x * b.x - dot(a.yzw, b.yzw),
+                  a.x * b.yzw + b.x * a.yzw + cross(a.yzw, b.yzw));
+}
+
 // Real spherical harmonics in the coefficient order used by 3D Gaussian PLY.
 static float3 shade(device const packed_float3 *c, uint count, float3 direction) {
     float x = direction.x, y = direction.y, z = direction.z;
@@ -58,8 +75,14 @@ kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]]
                              device Projected *out [[buffer(5)]],
                              device atomic_uint *bins [[buffer(6)]],
                              constant Camera &cam [[buffer(7)]],
-                             uint i [[thread_position_in_grid]]) {
-    float3 p = float3(positions[i]) - cam.center.xyz;
+                             constant GaussianTransform &transform [[buffer(8)]],
+                             constant uint &baseOffset [[buffer(9)]],
+                             uint localIndex [[thread_position_in_grid]]) {
+    uint i = baseOffset + localIndex;
+    float4 entityRotation = transform.rotation;
+    float3 p = transform.translationScale.w
+                   * rotateByQuaternion(float3(positions[i]), entityRotation)
+               + transform.translationScale.xyz - cam.center.xyz;
     bool shadow = cam.surface.y > 0;
     float3 key = cam.spaceLight.x > 0 ? solarKey() : keyDirection(cam.sun.xyz);
     float2 shear = key.xy / key.z;
@@ -77,9 +100,9 @@ kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]]
     float2 pixel = plane * cam.viewport.z;
     // Transform the two perspective Jacobian rows into local ellipsoid space.
     // Inputs use unit quaternions in wxyz order. Use the inverse rotation.
-    float4 q = rotations[i];
+    float4 q = composeQuaternion(entityRotation, rotations[i]);
     float3 v = -q.yzw;
-    float3 s = float3(scales[i]) * (cam.viewport.z / depth);
+    float3 s = float3(scales[i]) * transform.translationScale.w * (cam.viewport.z / depth);
     float3 a = cam.right.xyz + plane.x * cam.back.xyz;
     float3 b = cam.up.xyz + plane.y * cam.back.xyz;
     if (shadow) {
@@ -91,6 +114,17 @@ kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]]
     b = s * (b + 2 * cross(v, cross(v, b) + q.x*b));
     float xx = dot(a,a) + 0.3f, yy = dot(b,b) + 0.3f, xy = dot(a,b);
     if (any(abs(pixel) > 0.5f * cam.viewport.xy + 3 * sqrt(float2(xx, yy)))) return;
+    // Animated-mode distance LOD (coverage-preserving): only cull splats
+    // that are both below the projected-size threshold (lod.x) and below
+    // the opacity floor (lod.y). Splats at or above the floor are always
+    // kept, however small they project: dense surfaces are built from
+    // many sub-pixel splats whose accumulated coverage is the image. The
+    // main view uses conservative values; the quarter-resolution
+    // reflection/shadow view uses more aggressive ones.
+    // `out[i].opacity` is still 0 here and no bin is counted, so the
+    // histogram, scan, and ordering kernels stay in sync on culled splats.
+    if (transform.lod.x > 0.f && sqrt(max(xx, yy)) < transform.lod.x
+        && opacity[i] < transform.lod.y) return;
 
     // Cholesky factor of projected covariance maps a unit disc onto the ellipse.
     float l = sqrt(xx), m = xy / l;
@@ -106,7 +140,10 @@ kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]]
         if (out[i].opacity <= 0) return;
     } else {
         float3 view = normalize(cam.back.w*cam.back.xyz - p);
-        float3 color = shade(sh + i*count, count, -view);
+        // SH coefficients stay in splat-local space: evaluate with the view
+        // direction rotated by the inverse entity rotation.
+        float4 inverseRotation = float4(entityRotation.x, -entityRotation.yzw);
+        float3 color = shade(sh + i*count, count, rotateByQuaternion(-view, inverseRotation));
         if (cam.sun.w > 0 || cam.spaceLight.x > 0) {
             // The shortest axis approximates a surface normal for flat Gaussians.
             // Orient it toward the viewer and reject ambiguous rod/sphere axes.

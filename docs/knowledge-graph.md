@@ -15,7 +15,7 @@ before committing; it must exit `0`.
 
 ```mermaid
 flowchart TD
-  scene["scene-models (GaussianCloud, TriangleGeometry, TriangleData, Surface, GaussianEnvironment)"]
+  scene["scene-models (GaussianCloud, GaussianTransform, TriangleGeometry, TriangleData, Surface, GaussianEnvironment)"]
   shaders["shaders (Gaussian.metal)"]
   renderer["renderer (GaussianRenderer)"]
   tests["tests (HybridMetalTests)"]
@@ -30,12 +30,13 @@ flowchart TD
 
 | Task | Location |
 | --- | --- |
-| Scope, non-goals, contracts, decisions (D1–D5) | [PLAN.md](PLAN.md) |
+| Scope, non-goals, contracts, decisions (D1–D6) | [PLAN.md](PLAN.md) |
 | Coding rules and exact Swift 6.2 concurrency posture | [CODING-STANDARDS.md](CODING-STANDARDS.md) |
 | Canonical tracked tree and storage boundaries | [FILE-STRUCTURE.md](FILE-STRUCTURE.md) |
-| Shader pipeline, sorting kernels, skybox compositor | [wiki/01-Architecture-and-Pipeline.md](wiki/01-Architecture-and-Pipeline.md) and [../Sources/HybridMetal/Gaussian.metal](../Sources/HybridMetal/Gaussian.metal) |
+| Shader pipeline, compact animated ground shadows, sorting kernels, skybox compositor | [wiki/01-Architecture-and-Pipeline.md](wiki/01-Architecture-and-Pipeline.md) and [../Sources/HybridMetal/Gaussian.metal](../Sources/HybridMetal/Gaussian.metal) |
 | Camera conventions, packed layouts, `SurfaceID` ABI | [wiki/02-Coordinate-and-Data-Contracts.md](wiki/02-Coordinate-and-Data-Contracts.md) |
 | Gaussian attribute validation | [../Sources/HybridMetal/GaussianCloud.swift](../Sources/HybridMetal/GaussianCloud.swift) |
+| Per-range splat transforms | [../Sources/HybridMetal/GaussianTransform.swift](../Sources/HybridMetal/GaussianTransform.swift) |
 | Lazy triangle geometry protocol | [../Sources/HybridMetal/TriangleGeometry.swift](../Sources/HybridMetal/TriangleGeometry.swift) |
 | Packed triangle buffer container | [../Sources/HybridMetal/TriangleData.swift](../Sources/HybridMetal/TriangleData.swift) |
 | Surface enum (`SurfaceID` ABI) | [../Sources/HybridMetal/Surface.swift](../Sources/HybridMetal/Surface.swift) |

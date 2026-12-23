@@ -58,7 +58,25 @@ When `skybox: true` and `interactive: true`:
   - the full `camera` uniform array (note that background-only presets like
     `nebulaColor`, `starDensity`, `planet`, `planetRadius`, `world`, and `time`
     sit in `uniforms`, outside the cache key), and
-  - pairwise equality of `scene` by `geometry === geometry` and `model == model`.
+  - pairwise equality of `scene` by `geometry === geometry` and `model == model`, and
+  - equality of the full `transforms: [GaussianTransform]` array, so animated
+    splat ranges miss the cache and re-render the foreground/reflection
+    layers while unchanged transforms keep the hit, and
+  - the `optimized` flag (`interactive && animated`), so pausing animation
+    misses animated (quarter-resolution) layers and restores full quality.
+- In animated water frames, the quarter-resolution reflection texture is
+  rendered for 1 frame and reused for the next 2 while the camera, scene
+  topology, and splat range layout are unchanged (transform-only changes
+  are allowed and lag by at most 2 frames); the water composite still runs
+  every frame, and paused/capture/orbit frames always render it fresh. The
+  reflection focal scale follows the actual texture divisor (2 or 4).
+- Under `interactive && animated`, stationary splat ranges also reuse their
+  projected data and bin histogram across frames per view (foreground and
+  reflection views keep separate projected buffers and 256 KiB histogram
+  snapshots; the reflection buffer costs an extra `count × 48` B, allocated
+  lazily only in this mode). Any non-optimized render invalidates the reuse
+  state for the view it overwrites, so animation resuming after an
+  inspection capture re-projects instead of trusting stale data.
 - When `skybox: false` and `interactive: true`, `layers` is cleared.
 - When `interactive: false` (default for offscreen captures), `layers` is
   neither read nor updated, keeping captures isolated from interactive state.

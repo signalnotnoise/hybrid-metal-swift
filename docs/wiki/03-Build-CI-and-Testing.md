@@ -66,7 +66,7 @@ with a per-ref and per-platform concurrency group and `if: always()` cleanup.
 
 ## Deterministic test suite (`HybridMetalTests`)
 
-`Tests/HybridMetalTests/RenderingTests.swift` contains five deterministic tests
+`Tests/HybridMetalTests/RenderingTests.swift` contains seventeen deterministic tests
 (no network, no live ML models, no external fixtures):
 
 - `testRejectsIncompleteCloud`: asserts `GaussianCloud` rejects SH length
@@ -77,6 +77,34 @@ with a per-ref and per-platform concurrency group and `if: always()` cleanup.
   zero, unnormalized, `NaN`, and `+Inf` quaternions.
 - `testRejectsInvalidIndex`: asserts `TriangleData` rejects an out-of-bounds
   index (`3` with `3` vertices).
+- `testRejectsNonPartitioningTransforms`: asserts `frame(transforms:)`
+  rejects gaps, out-of-order, overlapping, empty, and out-of-count ranges.
+- `testRejectsInvalidTransformValues`: asserts `frame(transforms:)` rejects
+  non-finite translations, non-unit/non-finite rotations, and
+  non-positive/non-finite scales.
+- `testTransformMovesSplatOffCenter`: renders a red splat at the center,
+  then with a translation transform, and asserts the center pixel clears.
+- `testTwoRangesMoveIndependently`: renders two offset splats and asserts
+  moving only range `0..<1` into the center lights the center pixel while
+  moving range `1..<2` off-center leaves it clear.
+- `testRejectsInvalidFramingBounds` / `testFramingBoundsShiftFraming`:
+  `framingBounds` validation and its effect on the framed center.
+- `testAnimatedStationaryReuseAndMove`: animated stationary ranges render
+  identically across cache-populating and cache-hit frames, then re-project
+  when a transform changes.
+- `testAnimatedWaterReflectionRenders`: animated water reflection
+  passes (quarter-resolution, second projected buffer) complete without
+  command-buffer errors across frames.
+- `testAnimatedResumeAfterCaptureReprojects`: a non-optimized inspection
+  capture between animated frames invalidates stationary reuse, and the
+  resumed animated frame re-projects correctly.
+- `testPauseRestoresFullQualityLayers`: a paused (`animated: false`)
+  interactive water frame byte-matches a fresh full-quality render, proving
+  animated layers are not reused after pausing.
+- `testAnimatedLODKepsHighOpacitySmallSplat` /
+  `testAnimatedLODCullsLowOpacityTinySplat`: at a 0.72 px projected axis, an
+  opacity-1 splat stays visible in animated mode while an opacity-0.6 splat
+  is culled (compromise LOD: 0.8 px threshold, 0.75 opacity floor).
 - `testMixedDepthAndOrbit`: creates a red Gaussian splat at the origin and a
   triangle at `x = 0.5`, renders into a `129 × 129` `BGRA8Unorm` shared texture
   at `yaw = 0` and `yaw = π` with `skybox: true`, and checks the center pixel

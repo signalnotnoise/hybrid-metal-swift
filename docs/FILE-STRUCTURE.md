@@ -35,6 +35,7 @@ hybrid-metal-swift/
 │       ├── GaussianCloud.swift                       Sendable packed per-splat attribute container and validator
 │       ├── GaussianEnvironment.swift                 Sendable backdrop preset config and nested World enum
 │       ├── GaussianRenderer.swift                    Renderer class, Failure/Mesh nested types, @concurrent init, @MainActor frame encoding
+│       ├── GaussianTransform.swift                   Equatable/Sendable per-range splat similarity transform for frame(transforms:)
 │       ├── Surface.swift                             Surface mode enum (rawValue ABI mirrors SurfaceID in Gaussian.metal)
 │       ├── TriangleData.swift                        Sendable packed Float32/UInt32 triangle payload conforming to TriangleGeometry
 │       └── TriangleGeometry.swift                    Class-bound lazy geometry protocol cached by ObjectIdentifier

@@ -75,6 +75,30 @@ HybridMetal (library, Apple frameworks only, bundles Gaussian.metal)
   quaternions (`|‖q‖² - 1| <= 1e-2`), and `3 * (shDegree + 1)²` RGB SH floats
   per splat. `GaussianRenderer.prepare(_:)` additionally enforces
   `count * (shDegree + 1)² <= UInt32.max` and `MTLDevice.maxBufferLength`.
+- **Splat range transforms:** `frame(..., transforms:)` accepts
+  `[GaussianTransform]` (default empty = static cloud). Each transform is a
+  similarity transform `scale * R * local + translation` with a unit `wxyz`
+  quaternion and strictly positive uniform scale (non-uniform scale is not
+  representable in the quaternion/scale splat parameterization). When
+  non-empty, ranges must partition `0..<count` in order with no gaps,
+  overlaps, or empty ranges and all values must be finite, otherwise
+  `frame` throws `Failure` before encoding. Projection runs one dispatch per
+  range into a shared depth-bin histogram followed by one global
+  scan/sort/draw, so independently transformed ranges interleave correctly
+  in depth. SH colors are evaluated with the view direction rotated by the
+  inverse entity rotation (coefficients stay in splat-local space). Camera
+  framing, scene bounds, and the water plane use the untransformed cloud and
+  never change with transforms. Optional `framingBounds` overrides the
+  framing bounds (validated finite, `minimum <= maximum`); `animated: true`
+  together with `interactive: true` enables animated-playback optimizations
+  (stationary-range projection reuse, quarter-resolution reflection/shadow
+  layers, and coverage-preserving splat LOD — main view culls only below
+  0.80 projected px with opacity < 0.75, the quarter-resolution
+  reflection/shadow view below 0.85 px with opacity < 0.8, and
+  high-contribution splats are never culled), while captures and static
+  frames keep full quality. Animated land shadows accumulate alpha directly
+  from compact projected records. Foreground color and water still use
+  global depth sorting. No camera or quality setting changes are required.
 - **Triangle input:** `TriangleData` requires packed little-endian `Float32`
   XYZ (`12` B/vertex), `UInt32` indices (`12` B/triangle, every index
   `< vertexCount`), and optional `Float32` RGBA (`16` B/vertex).
@@ -93,6 +117,7 @@ HybridMetal (library, Apple frameworks only, bundles Gaussian.metal)
 | --- | --- | --- |
 | M0 (`0.1.0`) | Core `HybridMetal` renderer, `Gaussian.metal` shader bundle, packed input types, deterministic input validation and offscreen depth/orbit test | Complete (`229b0db`) |
 | M0 setup pass | Manifest architecture header, pure-package `.gitignore`, one-primary-type-per-file split of `Scene.swift`, full public doc comments, `AGENTS.md`/`CLAUDE.md`/`docs/*` graph + verifier, hosted `macos-26` CI for macOS/iOS/visionOS | In review (`chore/house-repo-setup`) |
+| Animation v1 (unreleased, local) | `GaussianTransform` per-range GPU similarity transforms for independently animated splat ranges (e.g. 4 aircraft + stationary city in Mesquette), one global sort, static framing/water, transforms in the interactive layer cache key; timeline sampling and playback stay in the host app | Implemented locally, not pushed/released |
 | Future milestones | Deferred until measured host-app requirements justify new features (no speculative abstractions or test expansion) | Open |
 
 ## 6. Verification and test boundaries
@@ -103,6 +128,10 @@ HybridMetal (library, Apple frameworks only, bundles Gaussian.metal)
     out-of-bounds `TriangleData` indices.
   - Offscreen Metal render from opposing yaw angles (`0` and `π`) verifying
     reversed-Z occlusion between a triangle mesh and a Gaussian splat.
+  - `GaussianTransform` rejection for non-partitioning ranges and invalid
+    translation/rotation/scale values, plus offscreen renders proving a
+    translated splat leaves the center pixel and two ranges move
+    independently.
   - Zero skipped tests in CI (both lanes fail on `XCTSkip` or skipped cases).
 - Covered by CI `xcodebuild` legs (hosted `macos-26`, plus optional
   `self-hosted` Mac Studio matrix when `ENABLE_STUDIO_CI == 'true'`):
@@ -122,3 +151,4 @@ HybridMetal (library, Apple frameworks only, bundles Gaussian.metal)
 | D3 | 2026-12-22 | Platform floors `.macOS(.v15)`, `.iOS(.v18)`, `.visionOS(.v2)` declared once in `Package.swift`; `swift-tools-version: 6.2` with default Swift 6 language mode. | Supports Apple Silicon Metal and `Mesquette` targets while enabling `@concurrent` + `sending GaussianRenderer` without `@unchecked Sendable`. |
 | D4 | 2026-12-22 | Single library target `HybridMetal` (zero third-party deps) `<-` `HybridMetalTests`; no `Package.resolved`, no `.xcodeproj`, no app target. | Pure rendering library; host apps own drawables, UI, and asset I/O. |
 | D5 | 2026-12-22 | Dual-lane CI in `.github/workflows/ci.yml`: default GitHub-hosted `macos-26` lane plus Camino-style `[self-hosted, macOS, mac-studio]` matrix isolated via `.github/scripts/ci-workspace.sh` under `.hybrid-metal-ci/` and gated on `vars.ENABLE_STUDIO_CI == 'true'`, the `mac-studio` GitHub Environment, and same-repo events excluding `dependabot[bot]`. | Public repo with zero repo-level Studio runners attached (the Studio runner is registered on `Outward-Labs-LLC`, not `signalnotnoise`). Keeps PRs green on `macos-26` immediately while protecting the persistent runner behind required-reviewer approval once enabled. |
+| D6 | 2026-12-22 | Animate splat entities via `GaussianTransform` per contiguous range applied in `projectGaussians` (one dispatch per range, shared histogram, one global scan/sort/draw), similarity transforms only, SH evaluated in splat-local space, static framing/water, transforms in the interactive layer cache key. Timeline sampling, playback clock, and MCP validation stay in the host app; no timeline types and no MLX dependency in HybridMetal. Static-projection cache reuse is a benchmark-first v2 candidate only. | Agreed with the Mesquette MCP Scene Control thread for the 4-aircraft + stationary-city scene (2,142,774 splats packed as contiguous ranges): avoids per-frame `GaussianCloud` rebuilds and per-splat ID buffers while preserving correct global depth interleaving. MLX lazy evaluation cannot rescue stale rasterized layer pixels and adds scheduling cost for O(entities) host-side math. |

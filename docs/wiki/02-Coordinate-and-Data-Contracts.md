@@ -5,7 +5,8 @@ Index: [../knowledge-graph.md](../knowledge-graph.md). Types:
 [TriangleGeometry.swift](../../Sources/HybridMetal/TriangleGeometry.swift),
 [TriangleData.swift](../../Sources/HybridMetal/TriangleData.swift),
 [Surface.swift](../../Sources/HybridMetal/Surface.swift),
-[GaussianEnvironment.swift](../../Sources/HybridMetal/GaussianEnvironment.swift).
+[GaussianEnvironment.swift](../../Sources/HybridMetal/GaussianEnvironment.swift),
+[GaussianTransform.swift](../../Sources/HybridMetal/GaussianTransform.swift).
 
 ## Camera and coordinate frame
 
@@ -53,6 +54,27 @@ before storing attributes:
 `GaussianRenderer.prepare(_:)` also verifies
 `UInt64(count) * UInt64((shDegree + 1)²) <= UInt64(UInt32.max)` and every input
 buffer fits within `MTLDevice.maxBufferLength`.
+
+## `GaussianTransform` range transforms
+
+`frame(..., transforms:)` (default `[]`, static cloud) applies one
+similarity transform per contiguous splat range on the GPU:
+`world = scale * R(rotation) * local + translation`, with `rotation` a unit
+`wxyz` quaternion and `scale` a strictly positive uniform factor.
+Non-uniform scale is unsupported because it cannot be represented in the
+quaternion/scale splat parameterization. When the list is non-empty, ranges
+must partition `0..<count` in order (no gaps, overlaps, or empty ranges) and
+every value must be finite, otherwise `frame` throws
+`GaussianRenderer.Failure` before encoding. Projection uses one dispatch
+per range into a shared depth-bin histogram with one global scan/sort/draw,
+so ranges interleave correctly in depth. SH coefficients stay in
+splat-local space: the shader evaluates them with the view direction rotated
+by the inverse entity rotation. Camera framing, `bounds(_:)`, and the water
+plane always use the untransformed cloud, so animated ranges must stay
+inside the framing sized for their motion volume. `framingBounds:` may
+supply that framing explicitly as the world bounds of base placements
+(excluding animation); it must be finite with `minimum <= maximum`
+componentwise, otherwise `frame` throws `Failure`.
 
 ## `TriangleData` and `TriangleGeometry`
 

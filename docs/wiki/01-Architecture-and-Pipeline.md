@@ -22,7 +22,24 @@ Each call to `GaussianRenderer.frame(...)` encodes work onto a single private
 
 1. **Optional Gaussian compute sort (skipped when renderer has `count == 0`):**
    - Blit-clears the `65,536`-entry `UInt32` `bins` histogram buffer.
-   - `projectGaussians`: transforms each splat into view space, optionally
+   - `projectGaussians` is dispatched once per `GaussianTransform` range
+     (one identity dispatch over `0..<count` when `transforms` is empty),
+     each with its range base offset and similarity transform
+     (`scale * R * local + translation`, composed `wxyz` quaternions,
+     SH evaluated with the inverse-rotated view direction) writing into the
+     shared `bins` histogram and its own slice of `projected`; then a single
+     `scanGaussians`/`orderGaussians` pair sorts all ranges together.
+     Under `interactive && animated`, ranges whose transform and the camera
+     are unchanged since the previous frame of the same view skip their
+     dispatch and restore their cached bin histogram (their projected data
+     persists per view; the reflection view uses a second projected
+     buffer), and coverage-preserving distance LOD culls only splats below
+     both a projected-size threshold and an opacity floor: main view
+     0.80 px / 0.75, quarter-resolution reflection/shadow view 0.85 px / 0.8
+     (high-contribution splats are always kept; a 1 px main-view cutoff
+     visibly holed dense FLiTo surfaces). Non-optimized renders invalidate
+     that reuse state.
+     It transforms each splat into view space, optionally
      projects onto the ground plane for the shadow pass, computes the 2D
      perspective covariance Jacobian and Cholesky ellipse axes (with `+0.3`
      pixel regularization), evaluates degree 0–3 spherical harmonics and
