@@ -77,6 +77,11 @@ When `skybox: true` and `interactive: true`:
   lazily only in this mode). Any non-optimized render invalidates the reuse
   state for the view it overwrites, so animation resuming after an
   inspection capture re-projects instead of trusting stale data.
+- Animated land shadows allocate 32 bytes per input splat for the secondary
+  buffer on first use. Water grows it to 48 bytes per splat if needed.
+  Returning to land reuses that allocation and invalidates the water
+  projection snapshot. The compact draw rebuilds all shadow ranges each
+  frame the foreground changes. Empty clouds need no secondary allocation.
 - When `skybox: false` and `interactive: true`, `layers` is cleared.
 - When `interactive: false` (default for offscreen captures), `layers` is
   neither read nor updated, keeping captures isolated from interactive state.

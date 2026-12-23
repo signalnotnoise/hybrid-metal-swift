@@ -92,6 +92,10 @@ with a per-ref and per-platform concurrency group and `if: always()` cleanup.
 - `testAnimatedStationaryReuseAndMove`: animated stationary ranges render
   identically across cache-populating and cache-hit frames, then re-project
   when a transform changes.
+- `testAnimatedGroundShadowCompaction` checks visible and fully culled
+  casters, compares land shadow intensity with the static path, then switches
+  through water and back. `testMixedDepthAndOrbit` also submits animated
+  ground passes for triangle-only and mixed scenes.
 - `testAnimatedWaterReflectionRenders`: animated water reflection
   passes (quarter-resolution, second projected buffer) complete without
   command-buffer errors across frames.

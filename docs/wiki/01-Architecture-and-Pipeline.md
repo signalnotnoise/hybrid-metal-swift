@@ -22,7 +22,15 @@ Each call to `GaussianRenderer.frame(...)` encodes work onto a single private
 
 1. **Optional Gaussian compute sort (skipped when renderer has `count == 0`):**
    - Blit-clears the `65,536`-entry `UInt32` `bins` histogram buffer.
-   - `projectGaussians` is dispatched once per `GaussianTransform` range
+   - During interactive animation on ground, grass or sand, the shadow pass
+     specializes `projectGaussians` with function constant 0 enabled. Each
+     active SIMD group reserves consecutive records in the secondary buffer
+     by incrementing the indirect instance count. The pass keeps the same
+     ellipse, opacity falloff, depth test and distance thresholds. It skips
+     the histogram, prefix scan and sort. Only alpha contributes to the
+     terrain, so coverage is one minus the product of the uncovered fractions.
+     Blending in a different order can change rounding in the 8-bit target.
+   - For foreground, water and nonanimated shadow draws, `projectGaussians` is dispatched once per `GaussianTransform` range
      (one identity dispatch over `0..<count` when `transforms` is empty),
      each with its range base offset and similarity transform
      (`scale * R * local + translation`, composed `wxyz` quaternions,
@@ -64,6 +72,8 @@ Each call to `GaussianRenderer.frame(...)` encodes work onto a single private
      disabled) and renders sorted translucent splats (`gaussianVertex` /
      `gaussianFragment`) as an instanced 4-vertex triangle strip spanning
      `[-3, 3]` with premultiplied alpha blending clamped to `0.99`.
+   - Animated land shadows use `shadowVertex` to index the compact buffer
+     directly and write only alpha through the same Gaussian fragment shader.
    - Fragments beyond `r² > 9` are discarded.
 3. **Optional `skybox` composite pass (`skybox == true`):**
    - Renders the foreground into a full-resolution transparent offscreen texture

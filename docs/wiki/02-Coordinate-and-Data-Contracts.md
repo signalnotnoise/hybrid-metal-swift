@@ -106,6 +106,13 @@ Non-Earth worlds override `surface` to `.sky`. Reordering or renumbering
 `Surface` without updating `enum SurfaceID` in `Gaussian.metal` is a breaking
 shader ABI bug.
 
+For animated land shadows, Metal function constant 0 selects a 32-byte
+`ShadowPoint` in buffer 5 (three float2 vectors, depth and opacity). Buffer 6
+holds the indirect draw arguments. The main scan sets the four vertices and
+zero start offsets. Before projecting shadows the renderer clears only the
+instance count at bytes 4–7. Color passes keep their 48-byte records and
+histogram in the same binding slots.
+
 ## Render target contract
 
 `GaussianRenderer.frame(...)` requires a 2D `MTLTexture` with pixel format

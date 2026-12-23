@@ -67,12 +67,20 @@ static float3 shade(device const packed_float3 *c, uint count, float3 direction)
     return saturate(rgb);
 }
 
+// Ground only needs coverage and depth. Specialize the shared projection
+// so the compact pass never touches the color or depth-ordering buffers.
+constant bool compactShadow [[function_constant(0)]];
+struct ShadowPoint {
+    float2 center, axisX, axisY;
+    float depth, opacity;
+};
+
 kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]],
                              device const packed_float3 *scales [[buffer(1)]],
                              device const float4 *rotations [[buffer(2)]],
                              device const float *opacity [[buffer(3)]],
                              device const packed_float3 *sh [[buffer(4)]],
-                             device Projected *out [[buffer(5)]],
+                             device void *output [[buffer(5)]],
                              device atomic_uint *bins [[buffer(6)]],
                              constant Camera &cam [[buffer(7)]],
                              constant GaussianTransform &transform [[buffer(8)]],
@@ -83,7 +91,7 @@ kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]]
     float3 p = transform.translationScale.w
                    * rotateByQuaternion(float3(positions[i]), entityRotation)
                + transform.translationScale.xyz - cam.center.xyz;
-    bool shadow = cam.surface.y > 0;
+    bool shadow = compactShadow || cam.surface.y > 0;
     float3 key = cam.spaceLight.x > 0 ? solarKey() : keyDirection(cam.sun.xyz);
     float2 shear = key.xy / key.z;
     float height = p.z - cam.up.w;
@@ -93,7 +101,8 @@ kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]]
     }
     float z = dot(p, cam.back.xyz);
     float depth = cam.back.w - z;
-    out[i].opacity = 0;
+    device Projected *out = static_cast<device Projected *>(output);
+    if (!compactShadow) out[i].opacity = 0;
     if (!(depth > 0.001f * cam.center.w && opacity[i] > 1.f/255)) return;
 
     float2 plane = float2(dot(p, cam.right.xyz), dot(p, cam.up.xyz)) / depth;
@@ -129,6 +138,24 @@ kernel void projectGaussians(device const packed_float3 *positions [[buffer(0)]]
     // Cholesky factor of projected covariance maps a unit disc onto the ellipse.
     float l = sqrt(xx), m = xy / l;
     float2 ndc = 2.f / cam.viewport.xy;
+    if (compactShadow) {
+        float alpha = opacity[i] * (.7f * exp(-.6f * max(0.f,height) / cam.center.w));
+        if (alpha <= 0) return;
+        // One reservation per active SIMD group. Buffer 6 is the indirect
+        // draw in this specialization, with instanceCount in word 1.
+        uint offset = simd_prefix_exclusive_sum(1u);
+        uint size = simd_sum(1u);
+        uint base = 0;
+        if (simd_is_first()) {
+            base = atomic_fetch_add_explicit(bins + 1, size, memory_order_relaxed);
+        }
+        device ShadowPoint *points = static_cast<device ShadowPoint *>(output);
+        points[simd_broadcast_first(base) + offset] = {
+            ndc * pixel, ndc * float2(l, m), ndc * float2(0, sqrt(max(0.f, yy-m*m))),
+            .001f * cam.center.w / depth, alpha
+        };
+        return;
+    }
     uint count = uint(cam.viewport.w);
     out[i].center = ndc * pixel;
     out[i].axisX = ndc * float2(l, m);
@@ -273,6 +300,14 @@ vertex Raster gaussianVertex(uint vertexID [[vertex_id]], uint instance [[instan
     float2 uv = float2(vertexID & 1, vertexID >> 1) * 6.f - 3.f;
     float2 pos = g.center + uv.x * g.axisX + uv.y * g.axisY;
     return {float4(pos, g.rgb.w, 1), uv, float4(g.rgb.xyz, g.opacity)};
+}
+
+vertex Raster shadowVertex(uint vertexID [[vertex_id]], uint instance [[instance_id]],
+                           device const ShadowPoint *points [[buffer(0)]]) {
+    ShadowPoint g = points[instance];
+    float2 uv = float2(vertexID & 1, vertexID >> 1) * 6.f - 3.f;
+    float2 pos = g.center + uv.x * g.axisX + uv.y * g.axisY;
+    return {float4(pos, g.depth, 1), uv, float4(0, 0, 0, g.opacity)};
 }
 
 fragment float4 gaussianFragment(Raster in [[stage_in]]) {

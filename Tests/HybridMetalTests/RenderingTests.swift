@@ -244,6 +244,39 @@ final class RenderingTests: XCTestCase {
         XCTAssertLessThan(pixel[2], 10)
     }
 
+    @MainActor func testAnimatedGroundShadowCompaction() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let (renderer, target) = try await makeRendererAndTarget(splatCount: 35)
+        // At noon the shadow lands below and to the left of the red caster.
+        // Two ranges exercise a partial SIMD group and a nonzero base offset.
+        func sample(_ surface: Surface, visible: Bool, animated: Bool = true) async throws -> Int {
+            let hidden = SIMD3<Float>(0, 100, 0)
+            let transforms = [GaussianTransform(range: 0..<33, translation: hidden),
+                              GaussianTransform(range: 33..<35, translation: visible ? .zero : hidden)]
+            let command = try renderer.frame(texture: target, skybox: true, surface: surface,
+                lightStrength: 1, hour: 12, interactive: true, transforms: transforms,
+                framingBounds: ([-1,-1,-1], [1,1,1]), animated: animated)
+            await withCheckedContinuation { continuation in
+                command.addCompletedHandler { _ in continuation.resume() }
+                command.commit()
+            }
+            if let error = command.error { throw error }
+            var pixel = [UInt8](repeating: 0, count: 4)
+            target.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(43, 95, 1, 1), mipmapLevel: 0)
+            return Int(pixel[2])
+        }
+        for surface in [Surface.ground, .grass, .sand] {
+            let shadow = try await sample(surface, visible: true)
+            let clear = try await sample(surface, visible: false)
+            XCTAssertGreaterThan(clear, shadow + 10)
+            let reference = try await sample(surface, visible: true, animated: false)
+            XCTAssertLessThanOrEqual(abs(shadow - reference), 10)
+            _ = try await sample(.water, visible: true)
+            let resumed = try await sample(surface, visible: true)
+            XCTAssertEqual(resumed, shadow)
+        }
+    }
+
     @MainActor func testAnimatedWaterReflectionRenders() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
         let (renderer, target) = try await makeRendererAndTarget()
@@ -340,6 +373,17 @@ final class RenderingTests: XCTestCase {
         descriptor.usage = .renderTarget
         descriptor.storageMode = .shared
         let target = try XCTUnwrap(renderer.device.makeTexture(descriptor: descriptor))
+        // Both triangle-only and mixed scenes must support animated shadows.
+        let empty = try await GaussianRenderer.empty()
+        for source in [empty, renderer] {
+            let command = try source.frame(texture: target, skybox: true, surface: .ground,
+                                           interactive: true, scene: [mesh], animated: true)
+            await withCheckedContinuation { continuation in
+                command.addCompletedHandler { _ in continuation.resume() }
+                command.commit()
+            }
+            if let error = command.error { throw error }
+        }
         for yaw: Float in [0, .pi] {
             let command = try renderer.frame(texture: target, yaw: yaw, skybox: true, scene: [mesh])
             await withCheckedContinuation { continuation in

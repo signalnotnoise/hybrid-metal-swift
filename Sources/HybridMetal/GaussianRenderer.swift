@@ -37,8 +37,8 @@ nonisolated public final class GaussianRenderer {
     private let queue: MTLCommandQueue
     private let inputs: [MTLBuffer]
     private let bins, order, projected, arguments: MTLBuffer
-    private let project, scan, sort: MTLComputePipelineState
-    private let render, sky, triangles, depthSplats: MTLRenderPipelineState
+    private let project, projectShadow, scan, sort: MTLComputePipelineState
+    private let render, shadow, depthShadow, sky, triangles, depthSplats: MTLRenderPipelineState
     private let readDepth, writeDepth: MTLDepthStencilState
     private let count: Int
     private let coefficients: Float
@@ -113,7 +113,15 @@ nonisolated public final class GaussianRenderer {
             guard let fn = library.makeFunction(name: name) else { throw Failure("Missing Metal function \(name).") }
             return fn
         }
-        project = try gpu.makeComputePipelineState(function: function("projectGaussians"))
+        func projection(compactShadow: Bool) throws -> MTLComputePipelineState {
+            var compact = compactShadow
+            let constants = MTLFunctionConstantValues()
+            constants.setConstantValue(&compact, type: .bool, index: 0)
+            let kernel = try library.makeFunction(name: "projectGaussians", constantValues: constants)
+            return try gpu.makeComputePipelineState(function: kernel)
+        }
+        project = try projection(compactShadow: false)
+        projectShadow = try projection(compactShadow: true)
         scan = try gpu.makeComputePipelineState(function: function("scanGaussians"))
         sort = try gpu.makeComputePipelineState(function: function("orderGaussians"))
         let descriptor = MTLRenderPipelineDescriptor()
@@ -129,6 +137,13 @@ nonisolated public final class GaussianRenderer {
         render = try gpu.makeRenderPipelineState(descriptor: descriptor)
         descriptor.depthAttachmentPixelFormat = .depth32Float
         depthSplats = try gpu.makeRenderPipelineState(descriptor: descriptor)
+        descriptor.vertexFunction = try function("shadowVertex")
+        target.writeMask = .alpha
+        depthShadow = try gpu.makeRenderPipelineState(descriptor: descriptor)
+        descriptor.depthAttachmentPixelFormat = .invalid
+        shadow = try gpu.makeRenderPipelineState(descriptor: descriptor)
+        descriptor.depthAttachmentPixelFormat = .depth32Float
+        target.writeMask = .all
         descriptor.vertexFunction = try function("studioVertex")
         descriptor.fragmentFunction = try function("studioFragment")
         triangles = try gpu.makeRenderPipelineState(descriptor: descriptor)
@@ -468,12 +483,16 @@ nonisolated public final class GaussianRenderer {
                                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
                 encoder.endEncoding()
             }
+            // Black ground shadows accumulate alpha as 1 - product(1 - alpha).
+            // Water and foreground color still require global depth ordering.
+            let compactShadow = optimized && slot == 1 && surface != .water
             let activeProjected: MTLBuffer
-            if optimized && slot == 1 {
-                if let projectedSecondary {
+            if optimized && slot == 1 && count > 0 {
+                let bytes = compactShadow ? count * 32 : projected.length
+                if let projectedSecondary, projectedSecondary.length >= bytes {
                     activeProjected = projectedSecondary
                 } else {
-                    guard let buffer = device.makeBuffer(length: projected.length,
+                    guard let buffer = device.makeBuffer(length: bytes,
                                                          options: .storageModePrivate) else { throw failure }
                     projectedSecondary = buffer
                     activeProjected = buffer
@@ -483,15 +502,20 @@ nonisolated public final class GaussianRenderer {
             }
             if count > 0 {
                 guard let clear = cmd.makeBlitCommandEncoder() else { throw failure }
-                clear.fill(buffer: bins, range: 0..<bins.length, value: 0)
+                if compactShadow {
+                    // The main scan already set vertexCount=4 and both starts=0.
+                    clear.fill(buffer: arguments, range: 4..<8, value: 0)
+                } else {
+                    clear.fill(buffer: bins, range: 0..<bins.length, value: 0)
+                }
                 clear.endEncoding()
-                // Project each range into the shared histogram.
+                // Ranges share a histogram for color or a compact draw for shadows.
                 let ranges = transforms.isEmpty
                     ? [GaussianTransform(range: 0..<count)] : transforms
                 func dispatch(_ transform: GaussianTransform) throws {
                     guard let encoder = cmd.makeComputeCommandEncoder() else { throw failure }
-                    encoder.setComputePipelineState(project)
-                    for (index, buffer) in (inputs + [activeProjected, bins]).enumerated() {
+                    encoder.setComputePipelineState(compactShadow ? projectShadow : project)
+                    for (index, buffer) in (inputs + [activeProjected, compactShadow ? arguments : bins]).enumerated() {
                         encoder.setBuffer(buffer, offset: 0, index: index)
                     }
                     camera.withUnsafeBytes { raw in
@@ -528,7 +552,7 @@ nonisolated public final class GaussianRenderer {
                               destinationOffset: 0, size: bins.length)
                     blit.endEncoding()
                 }
-                if optimized {
+                if optimized && !compactShadow {
                     // Stationary-range reuse: ranges whose transform and the
                     // camera are unchanged keep their projected data and bin
                     // histogram from the previous frame of this view. Changed
@@ -576,13 +600,15 @@ nonisolated public final class GaussianRenderer {
                     state.transforms = ranges
                     projectionStates[slot] = state
                 } else {
-                    // A non-optimized render overwrites the shared projected
-                    // buffer, so any stationary snapshot is invalidated.
+                    // Captures overwrite the foreground scratch. Compact shadows
+                    // overwrite water scratch. Neither can reuse the old histogram.
                     projectionStates[slot] = ProjectionState()
                     for transform in ranges { try dispatch(transform) }
                 }
-                try compute(scan, [bins, arguments], 256)
-                try compute(sort, [activeProjected, bins, order], count)
+                if !compactShadow {
+                    try compute(scan, [bins, arguments], 256)
+                    try compute(sort, [activeProjected, bins, order], count)
+                }
             }
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target
@@ -623,8 +649,12 @@ nonisolated public final class GaussianRenderer {
             }
             guard count > 0 else { return }
             encoder.setVertexBuffer(activeProjected, offset: 0, index: 0)
-            encoder.setRenderPipelineState(draws.isEmpty ? render : depthSplats)
-            encoder.setVertexBuffer(order, offset: 0, index: 1)
+            if compactShadow {
+                encoder.setRenderPipelineState(draws.isEmpty ? shadow : depthShadow)
+            } else {
+                encoder.setRenderPipelineState(draws.isEmpty ? render : depthSplats)
+                encoder.setVertexBuffer(order, offset: 0, index: 1)
+            }
             encoder.drawPrimitives(type: .triangleStrip, indirectBuffer: arguments, indirectBufferOffset: 0)
         }
         guard skybox else {
