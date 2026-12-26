@@ -4,6 +4,7 @@ Index: [../knowledge-graph.md](../knowledge-graph.md). Types:
 [GaussianCloud.swift](../../Sources/HybridMetal/GaussianCloud.swift),
 [TriangleGeometry.swift](../../Sources/HybridMetal/TriangleGeometry.swift),
 [TriangleData.swift](../../Sources/HybridMetal/TriangleData.swift),
+[TriangleMaterial.swift](../../Sources/HybridMetal/TriangleMaterial.swift),
 [Surface.swift](../../Sources/HybridMetal/Surface.swift),
 [GaussianEnvironment.swift](../../Sources/HybridMetal/GaussianEnvironment.swift),
 [GaussianTransform.swift](../../Sources/HybridMetal/GaussianTransform.swift).
@@ -51,9 +52,14 @@ before storing attributes:
 - Each `wxyz` quaternion must be unit-length within `|‖q‖² - 1| <= 1e-2`
   (accommodating `Float16`/`BFloat16`-converted outputs).
 
-`GaussianRenderer.prepare(_:)` also verifies
-`UInt64(count) * UInt64((shDegree + 1)²) <= UInt64(UInt32.max)` and every input
-buffer fits within `MTLDevice.maxBufferLength`.
+`GaussianRenderer.prepare(_:)` accepts either one `GaussianCloud` or an array
+`[GaussianCloud]` (all sharing the same `shDegree`, uploaded directly into
+contiguous GPU slices without host-side concatenation). During upload, `rgbSH`
+is converted in `1 << 20`-float chunks to `Float16` (`packed_half3`, clamped
+to `[-65504, 65504]`), halving GPU SH memory and bandwidth while keeping
+`GaussianCloud`'s host API in `Float32`. It also verifies
+`UInt64(totalCount) * UInt64((shDegree + 1)²) <= UInt64(UInt32.max)` and that
+every input buffer fits within `MTLDevice.maxBufferLength`.
 
 ## `GaussianTransform` range transforms
 
@@ -83,14 +89,26 @@ componentwise, otherwise `frame` throws `Failure`.
 
 | Buffer | Stride | Validation |
 | --- | --- | --- |
-| `positions` | `12` bytes/vertex (`Float32` XYZ) | Non-empty, multiple of `12` |
+| `positions` | `12` bytes/vertex (`Float32` XYZ) | Non-empty, multiple of `12`, `<= UInt32.max` vertices, all finite |
 | `indices` | `12` bytes/triangle (`UInt32` × 3) | Non-empty, multiple of `12`, every index `< vertexCount` |
-| `colors` | `16` bytes/vertex (`Float32` RGBA, optional) | `nil` (neutral gray `0.78`) or exact length `vertexCount * 16` |
+| `colors` | `16` bytes/vertex (`Float32` RGBA, optional) | `nil` (neutral gray `0.78`) or exact length `vertexCount * 16`, finite (sRGB RGB + linear alpha when paired with `MLX3DRuntime.MeshPBR`) |
+| `opacity` | `4` bytes/vertex (linear `Float32`, optional) | `nil` or `vertexCount * 4`, finite in `0...1`; independent of `colors` |
+| `normals` | `12` bytes/vertex (`Float32` unit XYZ, optional) | `nil` or `vertexCount * 12`, finite, components in `-1...1`, strict `\|‖n‖² - 1\| < 1e-2` |
+| `uvs` | `.vertex`: `8` B/v; `.faceVarying`: `24` B/tri (optional) | `nil` or exact length, finite bottom-left `Float32` UV pairs |
+| `materialIDs` | `4` bytes/triangle (`UInt32`, optional) | `nil` or `triangleCount * 4`, each `<= Int32.max` |
+| `metallic`, `roughness`, `occlusion` | `4` bytes/vertex (linear `Float32`, optional) | `nil` or `vertexCount * 4`, finite in `0...1` |
+| `emissive` | `12` bytes/vertex (linear `Float32` RGB, optional) | `nil` or `vertexCount * 12`, finite and `>= 0` |
+| `materials` | `[TriangleMaterial]?` (optional) | `nil` or non-empty; requires `materialIDs` (all `< materials.count`) when `count > 1`; factors/cutoff/`occlusionStrength` in `0...1`, `normalScale >= 0` with finite `2 * normalScale`, `emissiveFactor >= 0` |
+| `textures` | `[Data]` (default `[]`) | Encoded PNGs `> 25` B, PNG signature, single complete `CGImageSource` image, color type byte 25 equal to `2` (RGB) or `6` (RGBA); any map requires `uvs != nil` and valid index; `.a` channel selector requires RGBA (`6`) |
+
+When `isPBR` is `true` (`materials != nil || !textures.isEmpty || opacity != nil || metallic != nil || roughness != nil || occlusion != nil || emissive != nil`), `colors` must also stay in `0...1` and its RGB channels are decoded sRGB→linear while alpha stays linear. Opacity precedence is `opacityMap > vertex opacity > vertex colors.a > opacityFactor > 1.0` (never multiplied together; `.opaque` forces `1.0`). Omitted (`nil`) optional attributes remain `nil` through `MeshSimplifier` decimation and LOD chain generation; `MeshSimplifier` forwards `materials` and `textures` without synthesizing missing channels.
+
+`TriangleMaterial` mirrors `MLX3DRuntime.PBRMaterial` with nested `AlphaMode` (`.opaque`, `.mask(cutoff:)`, `.blend`) and `Channel(_ texture: Int, _ component: Component = .r)` (`r/g/b/a`; packed ORM uses R=occlusion, G=roughness, B=metallic). `baseColorMap` and `emissiveMap` are sRGB; scalar and normal maps are linear. UVs use bottom-left origin and `repeat` wrap (`st = (u, 1 - v)` for Metal sampling; unflipped `(u, v)` for cotangent-frame normal mapping).
 
 `TriangleGeometry` is class-bound (`AnyObject`) so `GaussianRenderer` caches
-uploaded GPU buffers by `ObjectIdentifier(self)`. Replace the object identity
-when modifying geometry bytes; transform-only updates (`Mesh.model`) perform no
-reupload.
+uploaded GPU buffers and shared simplified LOD chains by
+`ObjectIdentifier(self)`. Replace the object identity when modifying geometry
+bytes; transform-only updates (`Mesh.model`) perform no reupload.
 
 ## `Surface` <-> `Gaussian.metal` ABI
 
@@ -106,12 +124,13 @@ Non-Earth worlds override `surface` to `.sky`. Reordering or renumbering
 `Surface` without updating `enum SurfaceID` in `Gaussian.metal` is a breaking
 shader ABI bug.
 
-For animated land shadows, Metal function constant 0 selects a 32-byte
-`ShadowPoint` in buffer 5 (three float2 vectors, depth and opacity). Buffer 6
-holds the indirect draw arguments. The main scan sets the four vertices and
-zero start offsets. Before projecting shadows the renderer clears only the
-instance count at bytes 4–7. Color passes keep their 48-byte records and
-histogram in the same binding slots.
+For animated land shadows, Metal function constant 0 selects a 24-byte
+`ShadowPoint` in buffer 5 (`float2 center`, `half4 axesOpacity`, `float depth`,
+padding). Buffer 6 holds the indirect draw arguments. The main scan sets the
+four vertices and zero start offsets. Before projecting shadows the renderer
+clears only the instance count at bytes 4–7 and the private `shadowCoverage`
+buffer. Color passes keep their 32-byte `Projected` records and histogram in
+the same binding slots, with 4-byte `sortKeys` in buffer 10.
 
 ## Render target contract
 

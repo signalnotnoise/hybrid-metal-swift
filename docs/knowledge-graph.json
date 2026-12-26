@@ -9,7 +9,7 @@
       "visionOS 2"
     ],
     "notes": [
-      "Single library product HybridMetal with zero third-party dependencies (Apple frameworks Foundation, Metal, simd, Accelerate only) and bundled Gaussian.metal.",
+      "Single library product HybridMetal with zero third-party dependencies (Apple frameworks Foundation, Metal, simd, Accelerate, ImageIO only) and bundled Gaussian.metal.",
       "One-way dependency direction: HybridMetal <- HybridMetalTests.",
       "Scene.swift from 0.1.0 was split into five single-primary-type files with zero public API changes.",
       "Every tracked file belongs to at least one node's modules array; verify with: node scripts/verify-kg.mjs."
@@ -18,7 +18,7 @@
   "nodes": [
     {
       "id": "scene-models",
-      "title": "Scene data types: GaussianCloud, GaussianTransform, TriangleGeometry, TriangleData, Surface, and GaussianEnvironment",
+      "title": "Scene data types: GaussianCloud, GaussianTransform, TriangleGeometry, TriangleData, TriangleMaterial, MeshLODPolicy, Surface, and GaussianEnvironment",
       "wiki": "docs/wiki/02-Coordinate-and-Data-Contracts.md",
       "smokeTest": "swift test",
       "dependsOn": [],
@@ -30,20 +30,24 @@
         "Sources/HybridMetal/GaussianCloud.swift",
         "Sources/HybridMetal/GaussianTransform.swift",
         "Sources/HybridMetal/TriangleGeometry.swift",
-        "Sources/HybridMetal/TriangleData.swift"
+        "Sources/HybridMetal/TriangleData.swift",
+        "Sources/HybridMetal/TriangleMaterial.swift",
+        "Sources/HybridMetal/MeshLODPolicy.swift"
       ],
       "modules": [
         "Sources/HybridMetal/GaussianCloud.swift",
         "Sources/HybridMetal/GaussianTransform.swift",
         "Sources/HybridMetal/TriangleGeometry.swift",
         "Sources/HybridMetal/TriangleData.swift",
+        "Sources/HybridMetal/TriangleMaterial.swift",
+        "Sources/HybridMetal/MeshLODPolicy.swift",
         "Sources/HybridMetal/Surface.swift",
         "Sources/HybridMetal/GaussianEnvironment.swift"
       ]
     },
     {
       "id": "shaders",
-      "title": "Metal shaders: Gaussian projection, compact animated ground shadows, prefix scan, ordering, triangle pass, splat rasterizer, and sky/ground/water compositor",
+      "title": "Metal shaders: Gaussian projection, compact animated ground shadows, prefix scan, ordering, legacy and metallic-roughness PBR triangle passes, splat rasterizer, and sky/ground/water compositor",
       "wiki": "docs/wiki/01-Architecture-and-Pipeline.md",
       "smokeTest": "swift test",
       "dependsOn": [],
@@ -59,7 +63,7 @@
     },
     {
       "id": "renderer",
-      "title": "GaussianRenderer: @concurrent initialization, @MainActor buffer/layer caches, and single-queue frame encoding",
+      "title": "GaussianRenderer and MeshSimplifier: @concurrent initialization and mesh simplification, @MainActor buffer caches, adaptive per-instance LOD, persistent interactive color/depth targets, and single-queue frame encoding",
       "wiki": "docs/wiki/04-Memory-Concurrency-and-Caching.md",
       "smokeTest": "swift test",
       "dependsOn": [
@@ -70,15 +74,17 @@
         "tests"
       ],
       "entryPoints": [
-        "Sources/HybridMetal/GaussianRenderer.swift"
+        "Sources/HybridMetal/GaussianRenderer.swift",
+        "Sources/HybridMetal/MeshSimplifier.swift"
       ],
       "modules": [
-        "Sources/HybridMetal/GaussianRenderer.swift"
+        "Sources/HybridMetal/GaussianRenderer.swift",
+        "Sources/HybridMetal/MeshSimplifier.swift"
       ]
     },
     {
       "id": "tests",
-      "title": "HybridMetalTests: input validation, offscreen depth, orbit, animated shadow coverage and cache transitions",
+      "title": "HybridMetalTests: input validation, offscreen depth, orbit, animated shadow coverage, texture identity, cache transitions, mesh simplification, adaptive LOD selection, and metallic-roughness PBR shading",
       "wiki": "docs/wiki/03-Build-CI-and-Testing.md",
       "smokeTest": "swift test",
       "dependsOn": [
@@ -87,10 +93,14 @@
       ],
       "usedBy": [],
       "entryPoints": [
-        "Tests/HybridMetalTests/RenderingTests.swift"
+        "Tests/HybridMetalTests/RenderingTests.swift",
+        "Tests/HybridMetalTests/MeshLODTests.swift",
+        "Tests/HybridMetalTests/MeshPBRTests.swift"
       ],
       "modules": [
-        "Tests/HybridMetalTests/RenderingTests.swift"
+        "Tests/HybridMetalTests/RenderingTests.swift",
+        "Tests/HybridMetalTests/MeshLODTests.swift",
+        "Tests/HybridMetalTests/MeshPBRTests.swift"
       ]
     },
     {

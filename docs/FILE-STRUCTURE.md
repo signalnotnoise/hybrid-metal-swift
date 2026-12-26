@@ -31,21 +31,26 @@ hybrid-metal-swift/
 ├── README.md                                         Overview, integration snippet, input conventions, build/test, status
 ├── Sources/
 │   └── HybridMetal/                                  Single library target (Apple frameworks only, zero third-party deps)
-│       ├── Gaussian.metal                            Compute kernels (project/scan/order) + triangle/splat/sky render shaders
+│       ├── Gaussian.metal                            Compute kernels (project/scan/order) + legacy/PBR triangle, splat, and sky render shaders
 │       ├── GaussianCloud.swift                       Sendable packed per-splat attribute container and validator
 │       ├── GaussianEnvironment.swift                 Sendable backdrop preset config and nested World enum
 │       ├── GaussianRenderer.swift                    Renderer class, Failure/Mesh nested types, @concurrent init, @MainActor frame encoding
 │       ├── GaussianTransform.swift                   Equatable/Sendable per-range splat similarity transform for frame(transforms:)
+│       ├── MeshLODPolicy.swift                       Equatable/Sendable adaptive mesh LOD target, error, hysteresis, and budget policy
+│       ├── MeshSimplifier.swift                      Two-stage @concurrent attribute-/seam-preserving mesh simplifier (clustering + QEM)
 │       ├── Surface.swift                             Surface mode enum (rawValue ABI mirrors SurfaceID in Gaussian.metal)
-│       ├── TriangleData.swift                        Sendable packed Float32/UInt32 triangle payload conforming to TriangleGeometry
-│       └── TriangleGeometry.swift                    Class-bound lazy geometry protocol cached by ObjectIdentifier
+│       ├── TriangleData.swift                        Sendable packed Float32/UInt32 triangle + optional PBR attribute/material payload
+│       ├── TriangleGeometry.swift                    Class-bound lazy geometry protocol cached by ObjectIdentifier
+│       └── TriangleMaterial.swift                    Equatable/Sendable metallic-roughness PBR material descriptor and channel selectors
 ├── Tests/
 │   └── HybridMetalTests/
+│       ├── MeshLODTests.swift                        Deterministic PBR validation, simplification, LOD selection, hysteresis, and capture tests
+│       ├── MeshPBRTests.swift                        Deterministic GPU PBR shading, alpha/two-pass blend, PNG map, normal, and LOD/capture tests
 │       └── RenderingTests.swift                      Deterministic validation tests + offscreen Metal depth/orbit test
 ├── docs/
 │   ├── CODING-STANDARDS.md                           Mandatory Swift/Metal standards, exact concurrency posture, enforcement
 │   ├── FILE-STRUCTURE.md                             This canonical repository map
-│   ├── PLAN.md                                       Scope, non-goals, public contracts, milestones, decision log (D1–D5)
+│   ├── PLAN.md                                       Scope, non-goals, public contracts, milestones, decision log (D1–D11)
 │   ├── knowledge-graph.json                          Machine-readable node/edge/module graph
 │   ├── knowledge-graph.md                            Human index with Mermaid diagram and navigation table
 │   └── wiki/

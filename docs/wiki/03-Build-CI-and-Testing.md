@@ -66,8 +66,12 @@ with a per-ref and per-platform concurrency group and `if: always()` cleanup.
 
 ## Deterministic test suite (`HybridMetalTests`)
 
-`Tests/HybridMetalTests/RenderingTests.swift` contains seventeen deterministic tests
-(no network, no live ML models, no external fixtures):
+`Tests/HybridMetalTests/RenderingTests.swift` contains twenty-six deterministic
+Gaussian/hybrid tests, `Tests/HybridMetalTests/MeshLODTests.swift` adds eight
+deterministic mesh-simplification and adaptive-LOD tests, and
+`Tests/HybridMetalTests/MeshPBRTests.swift` adds eight deterministic PBR
+validation and GPU shading tests (no network, no live ML models, no external
+fixtures):
 
 - `testRejectsIncompleteCloud`: asserts `GaussianCloud` rejects SH length
   mismatch for degree 1.
@@ -92,6 +96,10 @@ with a per-ref and per-platform concurrency group and `if: always()` cleanup.
 - `testAnimatedStationaryReuseAndMove`: animated stationary ranges render
   identically across cache-populating and cache-hit frames, then re-project
   when a transform changes.
+- `testPersistentViewportTargets` verifies that motion redraws the scene
+  using the same color textures, water survives a land round trip, captures
+  stay independent, and pause, resize, sky aliasing and cache discard work.
+  `testMixedDepthAndOrbit` checks both depth targets during camera motion.
 - `testAnimatedGroundShadowCompaction` checks visible and fully culled
   casters, compares land shadow intensity with the static path, then switches
   through water and back. `testMixedDepthAndOrbit` also submits animated
@@ -105,16 +113,101 @@ with a per-ref and per-platform concurrency group and `if: always()` cleanup.
 - `testPauseRestoresFullQualityLayers`: a paused (`animated: false`)
   interactive water frame byte-matches a fresh full-quality render, proving
   animated layers are not reused after pausing.
-- `testAnimatedLODKepsHighOpacitySmallSplat` /
-  `testAnimatedLODCullsLowOpacityTinySplat`: at a 0.72 px projected axis, an
-  opacity-1 splat stays visible in animated mode while an opacity-0.6 splat
-  is culled (compromise LOD: 0.8 px threshold, 0.75 opacity floor).
+- `testAnimatedLODKepsHighOpacitySmallSplat`: at a 0.72 px projected axis, an
+  opacity-1 splat stays visible in animated mode.
+- `testAnimatedForegroundPreservesSubpixelCoverage`: renders 24 overlapping
+  semi-translucent sub-pixel splats (`opacity = 0.4` / `0.6`, `~0.72 px` axis)
+  and asserts animated output matches full-quality static output (verifying
+  slot-0 `lod = .zero` prevents Vanguard-style armor erosion).
+- `testAnimatedGroundShadowOverdrawSaturationParity`: stacks 218 casters plus
+  2 offset soft-edge casters, asserting saturated interior shadow matches
+  static within `<= 10/255`, soft edges are preserved, and moving casters away
+  clears the ground.
+- `testSIMDBinCoalescingMixedBins`: renders 40 interleaved front-red and
+  back-blue splats across multiple SIMD groups and two ranges, verifying
+  correct depth-sorted occlusion from opposing yaw angles (`0` and `π`).
+- `testDepthSortingOutsideFramingRadius`: translates overlapping closer-red
+  and farther-blue splats to both `+5` and `-5` (outside `±framingRadius`)
+  in static and animated modes, verifying unbounded hyperbolic depth binning
+  keeps the closer splat in front.
+- `testPrepareMultipleCloudsMatchesConcatenatedCloud`: verifies
+  `GaussianRenderer.prepare([cloudA, cloudB])` matches single-cloud
+  concatenation in bounds and rendered pixels (static and transformed).
+- `testPrepareMultipleCloudsRejectsEmptyAndMismatchedSHDegree`: asserts
+  `prepare([])` and mismatched `shDegree` values throw
+  `GaussianRenderer.Failure`.
+- `testHalfPrecisionSHUploadMatchesDegree3AndClampsExtremeValues`: verifies
+  degree-3 `packed_half3` rendering and clamping of finite extreme SH values
+  (`±1e10`) without `NaN` or black pixels.
+- `testAnimatedOcclusionCompactionPreservesCoverageAndOrder`: stacks 40
+  front-red and 40 back-blue splats with offset translucent green edge splats,
+  verifying animated occlusion compaction matches full-quality output within
+  `<= 1/255` from `yaw = 0` and `yaw = π` and survives `discardViewportCache()`,
+  plus a mixed front-bright / slightly-behind-dark dense stack inside slice 0
+  verifying zero intra-slice culling race (`maxDiff <= 1/255` across the full
+  frame).
 - `testMixedDepthAndOrbit`: creates a red Gaussian splat at the origin and a
   triangle at `x = 0.5`, renders into a `129 × 129` `BGRA8Unorm` shared texture
   at `yaw = 0` and `yaw = π` with `skybox: true`, and checks the center pixel
   confirms reversed-Z occlusion from both directions. Skips only when
   `MTLCreateSystemDefaultDevice()` is `nil` (treated as CI failure by the
   zero-skip check).
+
+`Tests/HybridMetalTests/MeshLODTests.swift` covers:
+
+- `testTriangleDataAttributeValidation`: validates optional PBR streams
+  (`opacity`, unit `normals`, `.vertex`/`.faceVarying` `uvs`, `materialIDs`,
+  `metallic`, `roughness`, `occlusion`, `emissive`) and rejects strict
+  `MeshPBR` boundary violations.
+- `testSimplifierPreservesValidityWindingBoundariesAndHardEdges`: checks
+  non-degenerate indices, consistent winding, open boundary retention, and box
+  corners.
+- `testSimplifierPreservesColorsNormalsUVSeamsMaterialPartitionsAndPBRChannels`:
+  confirms zero attribute synthesis on bare meshes, material partition survival,
+  zero UV seam bleed, and Stage A vertex UV/PBR preservation.
+- `testTwoStageClusteringAndCascadeMonotonicError`: verifies Stage A clustering
+  followed by Stage B cascading produces descending triangle counts and
+  monotonically non-decreasing `geometricError`.
+- `testSimplifierCancellationAndStaleResultRejection`: confirms task
+  cancellation and rejection of stale background builds after
+  `discardViewportCache()` or `lodPolicy` changes.
+- `testInteractiveLODSelectionHysteresisAndSharedInstancing`: verifies one
+  shared GPU LOD chain across 3 instances, independent per-instance selection,
+  and zero oscillation inside the `±15%` hysteresis deadband.
+- `testOriginalQualityFallbackAndIsolatedCapture`: confirms original fallback
+  when disabled and byte-exact `interactive: false` captures without altering
+  interactive hysteresis state.
+- `testLODCacheMemoryBudgetEviction`: verifies LRU eviction keeps
+  `cachedMeshLODBytes <= maxCacheBytes`.
+
+`Tests/HybridMetalTests/MeshPBRTests.swift` covers:
+
+- `testTriangleMaterialAndTextureValidation`: rejects invalid materials,
+  missing/out-of-range `materialIDs`, malformed/grayscale PNGs, `.a` on RGB
+  PNGs, missing UVs, out-of-range factors/cutoffs/`normalScale`/`emissiveFactor`,
+  and PBR vertex colors outside `0...1`; accepts valid RGBA PNGs with `.a`.
+- `testLegacyMeshShadingUnchangedByPBRSupport`: verifies `isPBR == false`
+  meshes match `studioFragment` directly while PBR meshes decode sRGB→linear.
+- `testVertexSRGBLinearMetallicRoughnessEmissionAndAO`: verifies metallic vs
+  dielectric response, smooth vs rough GGX specular peaks, linear emission on
+  black base color, and AO modulated by `occlusionStrength`.
+- `testAlphaModesOpaqueMaskBlendAndNoDoubleOpacity`: verifies `.opaque`,
+  `.mask(cutoff:)`, and `.blend` without double opacity across vertex
+  `opacity`, `colors.a`, and `opacityMap`.
+- `testBlendIntraMeshSolidOverlapAndTranslucentDepthOrdering`: verifies
+  two-pass `.blend` depth ordering inside one mesh in both triangle orders
+  (solid-over-solid, solid-over-translucent, translucent-over-solid) plus
+  depth occlusion of a Gaussian splat behind a solid `.blend` mesh.
+- `testIndexedPNGMapsChannelSelectorsAndBottomLeftUVs`: verifies `.vertex` and
+  `.faceVarying` bottom-left UV sampling, straight unpremultiplied RGBA8 PNG
+  decoding on low-alpha pixels, and packed ORM channel selectors.
+- `testTangentSpaceNormalMapping`: verifies tilted `+X/-X/+Y/-Y` tangent-space
+  normal maps shift shading in the expected direction and `normalScale = 0`
+  matches flat shading.
+- `testMultiMaterialFaceSubsetsAndLODCaptureIntegration`: verifies interleaved
+  `materialIDs` submesh reordering with `.faceVarying` UVs, `MeshSimplifier`
+  forwarding `materials`/`textures`/`isPBR`, exclusion of shared GPU textures
+  from `cachedMeshLODBytes`, and full-quality `interactive: false` captures.
 
 ## Unverified surfaces
 
